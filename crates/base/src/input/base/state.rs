@@ -1987,6 +1987,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .rfind(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, _)| i)
             .unwrap_or(0);
+        let target = self.trim_word_delimiter(offset, target, false);
         self.token_boundary(target, Bias::Left)
     }
 
@@ -2004,7 +2005,64 @@ impl<M: InputModeKind> InputBaseState<M> {
             .find(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, s)| offset + i + s.len())
             .unwrap_or(self.text.len());
+        let target = self.trim_word_delimiter(offset, target, true);
         self.token_boundary(target, Bias::Right)
+    }
+
+    /// Trim a word boundary at CotEditor's extra word separators.
+    ///
+    /// CotEditor's `EditorTextView.wordRange` treats `.` `,` `:` as word
+    /// delimiters in addition to UAX #29, so ⌥→ stops at the `foo` of
+    /// `foo.bar` instead of stepping over the whole dotted name. The UAX #29
+    /// boundary (`raw`) is the search limit; the nearest delimiter between the
+    /// caret and it, exclusive of the caret's own adjacent character, becomes
+    /// the boundary. This mirrors `NSAttributedString.nextWord(from:forward:
+    /// delimiters:)` in the upstream editor.
+    fn trim_word_delimiter(&self, location: usize, raw: usize, forward: bool) -> usize {
+        const DELIMITERS: [char; 3] = ['.', ',', ':'];
+        let text = self.text.to_string();
+        let len = text.len();
+        let at = |mut i: usize| -> usize {
+            i = i.min(len);
+            while i < len && !text.is_char_boundary(i) {
+                i += 1;
+            }
+            i
+        };
+        let back = |mut i: usize| -> usize {
+            while i > 0 && !text.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+
+        if forward {
+            if location >= raw {
+                return raw;
+            }
+            let start = at(location + 1);
+            if start >= raw {
+                return raw;
+            }
+            match text[start..raw].find(|c| DELIMITERS.contains(&c)) {
+                Some(rel) => start + rel,
+                None => raw,
+            }
+        } else {
+            if raw >= location || location == 0 {
+                return raw;
+            }
+            // Skip the character adjacent to the caret, as upstream does, so a
+            // delimiter right behind the cursor is not found again.
+            let end = back(location.saturating_sub(1));
+            if raw >= end {
+                return raw;
+            }
+            match text[raw..end].rfind(|c| DELIMITERS.contains(&c)) {
+                Some(rel) => raw + rel + 1,
+                None => raw,
+            }
+        }
     }
 
     /// Get start of line byte offset for the given `offset`.
