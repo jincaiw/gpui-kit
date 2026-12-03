@@ -535,6 +535,11 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The current edit batch, copied into an event when a change is emitted.
     pub(super) last_input_edits: Vec<(InputEdit, Rope)>,
     pub(super) selecting: bool,
+    /// Snapshot used to implement AppKit's Command-click insertion-point toggle.
+    /// The ordinary mouse-down path still runs (so a drag behaves normally);
+    /// on mouse-up at the same point we restore this set and toggle the point.
+    pub(super) pending_command_click:
+        Option<(Point<Pixels>, usize, Vec<CursorSelection>, bool)>,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
     /// The selection a long press made, with its handles and edit menu.
@@ -1067,6 +1072,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             ime_original_text: None,
             input_bounds: Bounds::default(),
             selecting: false,
+            pending_command_click: None,
             touch_selection: Default::default(),
             disabled: false,
             readonly: false,
@@ -3320,6 +3326,21 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        if self.is_multi_line()
+            && event.button == MouseButton::Left
+            && event.click_count == 1
+            && (event.modifiers.platform || event.modifiers.control)
+        {
+            self.pending_command_click = Some((
+                event.position,
+                offset,
+                self.selections.iter().copied().collect(),
+                self.cursor_line_end_affinity,
+            ));
+        } else {
+            self.pending_command_click = None;
+        }
+
         // Triple click to select line
         if event.button == MouseButton::Left && event.click_count >= 3 {
             self.select_line(offset, window, cx);
@@ -3385,6 +3406,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             if let Some((position, offset)) = self.pending_context_menu.take() {
                 self.handle_right_click_menu(position, offset, window, cx);
             }
+        }
+        if let Some((start, offset, selections, line_end_affinity)) =
+            self.pending_command_click.take()
+            && event.button == MouseButton::Left
+            && event.click_count == 1
+            && event.position == start
+        {
+            self.selections.replace_all(selections);
+            self.cursor_line_end_affinity = line_end_affinity;
+            self.toggle_selection(offset..offset, cx);
         }
         if self.active_selection().is_empty() {
             self.active_selection_mut().reversed = false;
@@ -4292,6 +4323,47 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Toggle an insertion point at `range`'s start, matching CotEditor's
+    /// Command-click multi-cursor behavior. If the point touches an existing
+    /// selection, that selection is removed; otherwise a collapsed selection
+    /// is added. The final insertion point is never removed.
+    pub fn toggle_selection(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if !self.is_multi_line() {
+            self.set_selected_range(range, cx);
+            return;
+        }
+        let offset = self.cursor_boundary(range.start, Bias::Left);
+        let clicked = self
+            .selections
+            .iter()
+            .find(|selection| selection.start <= offset && offset <= selection.end)
+            .map(|selection| selection.id);
+        let Some(clicked) = clicked else {
+            self.add_selection(offset..offset, cx);
+            return;
+        };
+        if self.selections.len() <= 1 {
+            return;
+        }
+
+        self.undo_manager.break_transaction_coalescing();
+        let remaining: Vec<CursorSelection> = self
+            .selections
+            .iter()
+            .copied()
+            .filter(|selection| selection.id != clicked)
+            .collect();
+        self.selections.replace_all(remaining);
+        self.selections.merge_overlapping();
+        self.selected_word_range = None;
+        self.cursor_line_end_affinity = false;
+        self.pause_blink_cursor(cx);
+        M::hide_context_menu(self, cx);
+        M::clear_inline_completion(self, cx);
+        self.scroll_to(self.cursor(), None, cx);
+        cx.notify();
+    }
+
     /// Resolve a mouse position to a byte offset in the text.
     ///
     /// Also reports the caret's line-end affinity for that offset: `true` when the position
@@ -4715,6 +4787,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(super) fn cancel_mouse_gesture(&mut self, cx: &mut Context<Self>) {
         let was_dragging = self.selecting || self.column_select_start.is_some();
         self.selecting = false;
+        self.pending_command_click = None;
         self.column_select_start = None;
         self.auto_scroll.stop();
         if was_dragging {
@@ -11792,6 +11865,33 @@ mod tests {
         );
         view.input
             .read_with(&cx, |state, _| assert_eq!(state.selections.len(), 2));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn test_multi_cursor_command_click_toggles_an_insertion_point(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "a|b\nab");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| state.focus(window, cx));
+        });
+        let position = view.input.read_with(&cx, |state, _| {
+            let bounds = state.last_bounds.unwrap();
+            let layout = state.last_layout.as_ref().unwrap();
+            bounds.origin + point(layout.line_number_width + px(2.), layout.line_height * 1.5)
+        });
+        let command = gpui::Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        cx.simulate_click(position, command);
+        view.input
+            .read_with(&cx, |state, _| assert_eq!(state.selections.len(), 2));
+        cx.simulate_click(position, command);
+        view.input
+            .read_with(&cx, |state, _| assert_eq!(state.selections.len(), 1));
     }
 
     #[gpui::test]
