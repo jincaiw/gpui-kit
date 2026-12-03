@@ -501,6 +501,13 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) wrapping_indent: WrappingIndent,
     /// When false, Tab inserts a literal tab instead of indenting.
     pub(super) indent_with_tab: bool,
+    /// Per-text-view AppKit substitutions that run only on interactive typing.
+    pub(super) automatic_quote_substitution: bool,
+    pub(super) automatic_dash_substitution: bool,
+    pub(super) automatic_period_substitution: bool,
+    /// Smart spacing when cutting/pasting a selection, analogous to
+    /// `NSTextView.smartInsertDeleteEnabled`.
+    pub(super) smart_insert_delete: bool,
     pub(super) scroll_beyond_last_line: Option<usize>,
     pub(super) cursor_surrounding_lines: Option<usize>,
     pub(super) blink_cursor: Entity<BlinkCursor>,
@@ -1051,6 +1058,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             soft_wrap: true,
             wrapping_indent: WrappingIndent::default(),
             indent_with_tab: true,
+            automatic_quote_substitution: false,
+            automatic_dash_substitution: false,
+            automatic_period_substitution: false,
+            smart_insert_delete: false,
             scroll_beyond_last_line: None,
             cursor_surrounding_lines: None,
             blink_cursor,
@@ -2448,6 +2459,174 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.pause_blink_cursor(cx);
     }
 
+    /// Clipboard metadata marking text that was copied from a word-granularity
+    /// selection. AppKit marks such pastes with `NSSmartPastePboardType`, which
+    /// is what gates smart spacing on paste; a plain copy never gains spaces.
+    const SMART_PASTE_METADATA: &'static str = "gpui-base.smart-paste";
+
+    /// AppKit's `smartLeftChars` (GNUstep `NSTextView.m`): whitespace, newline
+    /// and the opening punctuation a word may legitimately follow.
+    fn smart_left_char(c: char) -> bool {
+        c.is_whitespace() || matches!(c, '#' | '$' | '\'' | '(' | '-' | '/' | '[' | '`' | '{')
+    }
+
+    /// AppKit's `smartRightChars`: [`Self::smart_left_char`] plus punctuation.
+    ///
+    /// `NSCharacterSet.punctuationCharacterSet` is the Unicode `P*` categories;
+    /// std has no category query, so ASCII punctuation stands in for it and the
+    /// CJK punctuation a mixed-script document actually meets is spelled out.
+    fn smart_right_char(c: char) -> bool {
+        Self::smart_left_char(c)
+            || c.is_ascii_punctuation()
+            || matches!(
+                c,
+                '“' | '”' | '‘' | '’' | '—' | '–' | '…' | '、' | '。' | '，' | '：'
+                    | '；' | '！' | '？' | '（' | '）' | '《' | '》'
+            )
+    }
+
+    /// `is_preceded_by_smart_char` upstream: at the very start of the document,
+    /// or when the character before `range` belongs in `smartLeftChars`.
+    fn preceded_by_smart_char(&self, range: &Range<usize>) -> bool {
+        range.start == 0
+            || self
+                .text
+                .chars_at(range.start)
+                .reversed()
+                .next()
+                .is_some_and(Self::smart_left_char)
+    }
+
+    /// `is_followed_by_smart_char` upstream: at the very end of the document,
+    /// or when the character after `range` belongs in `smartRightChars`.
+    fn followed_by_smart_char(&self, range: &Range<usize>) -> bool {
+        range.end >= self.text.len()
+            || self
+                .text
+                .chars_at(range.end)
+                .next()
+                .is_some_and(Self::smart_right_char)
+    }
+
+    /// Whether the current selection was made at word granularity, which is
+    /// what lets a copy carry the smart-paste flag.
+    fn selecting_word(&self) -> bool {
+        self.smart_insert_delete
+            && self.selections.is_single()
+            && self.selected_word_range.as_ref() == Some(self.active_selection())
+    }
+
+    /// Copy the selection, flagging a word-granularity copy for smart paste.
+    fn clipboard_item(&self, text: String) -> ClipboardItem {
+        if self.selecting_word() {
+            ClipboardItem::new_string_with_metadata(text, Self::SMART_PASTE_METADATA.to_string())
+        } else {
+            ClipboardItem::new_string(text)
+        }
+    }
+
+    /// `smartInsertForString` on paste: one space where the neighbouring text
+    /// and the pasted word would otherwise sit flush against each other.
+    fn smart_insert_spacing(&self, pasted: &str) -> String {
+        let range = self.active_selection().start..self.active_selection().end;
+        let first_is_space = pasted.chars().next().is_some_and(char::is_whitespace);
+        let last_is_space = pasted.chars().next_back().is_some_and(char::is_whitespace);
+        let mut text = String::new();
+        if !self.preceded_by_smart_char(&range) && !first_is_space {
+            text.push(' ');
+        }
+        text.push_str(pasted);
+        if !self.followed_by_smart_char(&range) && !last_is_space {
+            text.push(' ');
+        }
+        text
+    }
+
+    /// `smartDeleteRangeForProposedRange` for a word selection: take one
+    /// adjoining space — the preceding one when the text after the word
+    /// continues, else the trailing one — never both.
+    fn expand_selection_for_smart_delete(&mut self, cx: &mut Context<Self>) {
+        let range = self.active_selection().start..self.active_selection().end;
+        let takes_preceding = range.start > 0
+            && self
+                .text
+                .chars_at(range.start)
+                .reversed()
+                .next()
+                .is_some_and(|c| c == ' ')
+            && self.followed_by_smart_char(&range);
+        let takes_following = !takes_preceding
+            && range.end < self.text.len()
+            && self.text.chars_at(range.end).next().is_some_and(|c| c == ' ')
+            && self.preceded_by_smart_char(&range);
+        if takes_preceding || takes_following {
+            let start = if takes_preceding { range.start - 1 } else { range.start };
+            let end = if takes_following { range.end + 1 } else { range.end };
+            self.set_selected_range(start..end, cx);
+        }
+    }
+
+    fn previous_char_range(&self, offset: usize) -> Option<(Range<usize>, char)> {
+        let character = self.text.chars_at(offset).reversed().next()?;
+        let start = offset.checked_sub(character.len_utf8())?;
+        Some((start..offset, character))
+    }
+
+    /// Transform only a single interactive typed character. The caller excludes
+    /// IME ranges, paste, history replay and programmatic silent edits.
+    fn automatic_text_substitution(
+        &self,
+        range: &Range<usize>,
+        typed: &str,
+    ) -> Option<(Range<usize>, String)> {
+        if !range.is_empty() || !self.active_selection().is_empty() || !self.selections.is_single() {
+            return None;
+        }
+        let character = typed.chars().next()?;
+        if typed.chars().count() != 1 {
+            return None;
+        }
+
+        if self.automatic_quote_substitution && matches!(character, '"' | '\'') {
+            let before = self.previous_char_range(range.start).map(|(_, ch)| ch);
+            let opening = before.is_none_or(|ch| {
+                ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | '<' | '—' | '–')
+            });
+            let replacement = match (character, opening) {
+                ('"', true) => "“",
+                ('"', false) => "”",
+                ('\'', true) => "‘",
+                ('\'', false) => "’",
+                _ => unreachable!(),
+            };
+            return Some((range.clone(), replacement.to_string()));
+        }
+
+        if character == '-' && self.automatic_dash_substitution
+            && let Some((previous, '-')) = self.previous_char_range(range.start)
+        {
+            // AppKit's `NSTextCheckingTypeDash` picks the dash by context: a
+            // pair between digits is an en dash (`1--2` → `1–2`), otherwise an
+            // em dash (`a--b` → `a—b`). Only the character before the first
+            // hyphen is knowable while typing, and it is the one AppKit reads.
+            let en_dash = self
+                .previous_char_range(previous.start)
+                .is_some_and(|(_, ch)| ch.is_ascii_digit());
+            let dash = if en_dash { "–" } else { "—" };
+            return Some((previous, dash.to_string()));
+        }
+
+        if character == ' ' && self.automatic_period_substitution
+            && let Some((previous_space, ' ')) = self.previous_char_range(range.start)
+            && self
+                .previous_char_range(previous_space.start)
+                .is_some_and(|(_, ch)| ch.is_alphanumeric() || matches!(ch, ')' | ']' | '}' | '”' | '’'))
+        {
+            return Some((previous_space, ". ".to_string()));
+        }
+        None
+    }
+
     /// Decide pairing against the pre-edit text, before an opening quote can
     /// change its own syntax context. Ordinary characters never query syntax.
     fn auto_close_target(&self, range: &Range<usize>, text: &str) -> Option<(usize, SharedString)> {
@@ -2461,6 +2640,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             || !self.mode.is_auto_close()
         {
             return None;
+        }
+        if self.automatic_quote_substitution {
+            let closer = match text {
+                "“" => Some("”"),
+                "‘" => Some("’"),
+                _ => None,
+            };
+            if let Some(closer) = closer {
+                return Some((text.len(), closer.into()));
+            }
         }
         let rules = self.mode.language_config()?;
         if self
@@ -2530,8 +2719,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         if !self.mode.is_auto_close() || new_text.chars().count() != 1 {
             return None;
         }
-        let rules = self.mode.language_config()?;
         let cursor = self.cursor();
+        if self.automatic_quote_substitution
+            && matches!(new_text, "”" | "’")
+            && self.text_after_matches(cursor, new_text)
+            && self
+                .mode
+                .auto_closed_pairs()
+                .contains_closer(cursor, 0, new_text.len())
+        {
+            return Some(cursor + new_text.len());
+        }
+        let rules = self.mode.language_config()?;
         for (open, close, not_in) in rules.closing_pairs() {
             for (index, _) in close.char_indices() {
                 if !close[index..].starts_with(new_text)
@@ -2604,6 +2803,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
         }
 
+        // A word selected by double click takes one adjoining space with it,
+        // the way AppKit's smart delete keeps sentences from fusing.
+        if self.selecting_word() {
+            self.expand_selection_for_smart_delete(cx);
+        }
+
         self.delete_selections(
             false,
             EditIntent::Backspace,
@@ -2614,6 +2819,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting_word() {
+            self.expand_selection_for_smart_delete(cx);
+        }
         self.delete_selections(
             false,
             EditIntent::DeleteForward,
@@ -3813,7 +4021,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let texts = self.selected_texts();
 
-        cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
+        cx.write_to_clipboard(self.clipboard_item(texts.join("\n")));
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -3823,9 +4031,12 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let texts = self.selected_texts();
 
-        cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
+        cx.write_to_clipboard(self.clipboard_item(texts.join("\n")));
 
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        if self.selecting_word() {
+            self.expand_selection_for_smart_delete(cx);
+        }
         self.replace_text_in_range_silent(None, "", window, cx);
     }
 
@@ -3917,6 +4128,13 @@ impl<M: InputModeKind> InputBaseState<M> {
                 .collect();
             self.replace_text_in_ranges(&edits, window, cx);
         } else {
+            // A word copied at word granularity gains one spacing space per
+            // side the document asks for; any other paste is verbatim.
+            if self.smart_insert_delete
+                && clipboard.metadata().is_some_and(|m| m == Self::SMART_PASTE_METADATA)
+            {
+                new_text = self.smart_insert_spacing(&new_text);
+            }
             self.replace_text_in_range_silent(None, &new_text, window, cx);
         }
         self.scroll_to(self.cursor(), None, cx);
@@ -5455,6 +5673,21 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }))
             .unwrap_or(self.selected_range());
         let range = self.normalize_token_range(range);
+        let substitution = if range_utf16.is_none()
+            && self.ime_marked_range.is_none()
+            && !self.silent_replace_text
+            && !self.replaying_history
+        {
+            self.automatic_text_substitution(&range, new_text)
+        } else {
+            None
+        };
+        let range = substitution
+            .as_ref()
+            .map_or(range, |(replacement_range, _)| replacement_range.clone());
+        let new_text = substitution
+            .as_ref()
+            .map_or(new_text, |(_, replacement)| replacement.as_str());
 
         // Skip-over as a pure cursor move: a typed closer that already follows
         // the cursor moves past it without touching text or history, so Undo
@@ -12451,6 +12684,111 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_automatic_quote_substitution_types_curly_quotes(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_auto_close(false, window, cx);
+                state.set_automatic_quote_substitution(true, window, cx);
+                state.replace_text_in_range(None, "\"", window, cx);
+                assert_eq!(state.text.to_string(), "\u{201C}\n");
+                state.replace_text_in_range(None, "x", window, cx);
+                state.replace_text_in_range(None, "\"", window, cx);
+                assert_eq!(state.text.to_string(), "\u{201C}x\u{201D}\n");
+                state.set_value("don", window, cx);
+                state.set_selected_range(3..3, cx);
+                state.replace_text_in_range(None, "'", window, cx);
+                assert_eq!(state.text.to_string(), "don\u{2019}");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_automatic_dash_substitution_picks_em_or_en(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "a-|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_auto_close(false, window, cx);
+                state.set_automatic_dash_substitution(true, window, cx);
+                state.replace_text_in_range(None, "-", window, cx);
+                assert_eq!(state.text.to_string(), "a\u{2014}\n");
+                state.set_value("1-", window, cx);
+                state.set_selected_range(2..2, cx);
+                state.replace_text_in_range(None, "-", window, cx);
+                assert_eq!(state.text.to_string(), "1\u{2013}");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_automatic_period_substitution_after_double_space(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "word |");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_auto_close(false, window, cx);
+                state.set_automatic_period_substitution(true, window, cx);
+                state.replace_text_in_range(None, " ", window, cx);
+                assert_eq!(state.text.to_string(), "word. \n");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_paste_is_never_substituted(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "|");
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("a \"b\" -- c".to_string()));
+            view.input.update(cx, |state, cx| {
+                state.set_automatic_quote_substitution(true, window, cx);
+                state.set_automatic_dash_substitution(true, window, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.text.to_string(), "a \"b\" -- c\n");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_smart_paste_adds_one_space_for_a_word_copy(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "one two|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_smart_insert_delete(true, window, cx);
+                state.select_word(0, window, cx);
+                state.copy(&Copy, window, cx);
+                state.set_selected_range(4..4, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.text.to_string(), "one one two\n");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_smart_delete_takes_one_adjoining_space(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "one two three|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_smart_insert_delete(true, window, cx);
+                state.select_word(4, window, cx);
+                assert_eq!(state.selected_range(), 4..7);
+                state.backspace(&Backspace, window, cx);
+                assert_eq!(state.text.to_string(), "one three\n");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_backspace_pair_with_cjk_prefix(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -14712,6 +15050,50 @@ impl InputBaseState<crate::input::EditorMode> {
             }
             *a = active_line_only_when_focused;
         }
+        cx.notify();
+    }
+
+    /// Configure the per-view smart text transformations used by the app.
+    /// Character substitutions apply only to a single interactive insertion;
+    /// silent programmatic edits and IME composition are kept verbatim. Smart
+    /// insert/delete separately adjusts cut/paste boundaries.
+    pub fn set_automatic_quote_substitution(
+        &mut self,
+        enabled: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.automatic_quote_substitution = enabled;
+        cx.notify();
+    }
+
+    pub fn set_automatic_dash_substitution(
+        &mut self,
+        enabled: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.automatic_dash_substitution = enabled;
+        cx.notify();
+    }
+
+    pub fn set_automatic_period_substitution(
+        &mut self,
+        enabled: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.automatic_period_substitution = enabled;
+        cx.notify();
+    }
+
+    pub fn set_smart_insert_delete(
+        &mut self,
+        enabled: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.smart_insert_delete = enabled;
         cx.notify();
     }
 
