@@ -88,6 +88,7 @@ actions!(
         Delete,
         DeleteToBeginningOfLine,
         DeleteToEndOfLine,
+        DeleteToBeginningOfParagraph,
         DeleteToPreviousWordStart,
         DeleteToNextWordEnd,
         Indent,
@@ -123,6 +124,17 @@ actions!(
         MoveToEnd,
         MoveToPreviousWord,
         MoveToNextWord,
+        MoveToBeginningOfParagraph,
+        MoveToEndOfParagraph,
+        MoveParagraphBackward,
+        MoveParagraphForward,
+        SelectToBeginningOfParagraph,
+        SelectToEndOfParagraph,
+        SelectParagraphBackward,
+        SelectParagraphForward,
+        SelectPageUp,
+        SelectPageDown,
+        Yank,
         Escape,
         ToggleCodeActions,
         ShowCompletions,
@@ -250,6 +262,14 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-alt-down", AddCursorBelow, Some(CONTEXT)),
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         KeyBinding::new("shift-alt-down", AddCursorBelow, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("alt-pageup", MovePageUp, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("alt-pagedown", MovePageDown, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("alt-shift-pageup", SelectPageUp, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("alt-shift-pagedown", SelectPageDown, Some(CONTEXT)),
         KeyBinding::new("home", MoveHome, Some(CONTEXT)),
         KeyBinding::new("end", MoveEnd, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
@@ -263,9 +283,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-home", SelectToStartOfLine, Some(CONTEXT)),
         KeyBinding::new("shift-end", SelectToEndOfLine, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-shift-a", SelectToStartOfLine, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-a", SelectToBeginningOfParagraph, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-shift-e", SelectToEndOfLine, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-e", SelectToEndOfParagraph, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("shift-cmd-left", SelectToStartOfLine, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -296,14 +316,18 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
+        // AppKit's split: ⌃A/⌃E are the *paragraph* (logical line) ends,
+        // ⌘←/⌘→ the visual line's.
         #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-a", MoveHome, Some(CONTEXT)),
+        KeyBinding::new("ctrl-a", MoveToBeginningOfParagraph, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-left", MoveHome, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-e", MoveEnd, Some(CONTEXT)),
+        KeyBinding::new("ctrl-e", MoveToEndOfParagraph, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-right", MoveEnd, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-y", Yank, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -519,6 +543,12 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
     pub(super) clean_on_escape: bool,
+    /// What the last *kill* removed, for [`Self::yank`].
+    ///
+    /// AppKit's `deleteToEndOfLine:`/`deleteToBeginningOfLine:` also store the
+    /// text they removed and `yank:` puts it back; plain deletion does not
+    /// touch it. CotEditor exposes the same pair as text-editing commands.
+    pub(super) kill_buffer: Option<String>,
     pub(super) submit_on_enter: bool,
     /// Overrides for [`Self::text_input_configuration`].
     pub(super) input_action: Option<TextInputAction>,
@@ -1042,6 +1072,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             text_align: TextAlign::Left,
             masked: false,
             clean_on_escape: false,
+            kill_buffer: None,
             submit_on_enter: false,
             input_action: None,
             autocorrect: None,
@@ -1867,6 +1898,63 @@ impl<M: InputModeKind> InputBaseState<M> {
         );
     }
 
+    /// Shift+PageUp/PageDown: extend the selection by a viewport.
+    pub(super) fn select_page_up(
+        &mut self,
+        _: &SelectPageUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_single_line() {
+            return;
+        }
+        let Some(last_layout) = &self.last_layout else {
+            return;
+        };
+        let lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
+        self.select_all_cursors_to_with_affinity(
+            |s, sel| {
+                s.vertical_selection_target(
+                    sel.cursor_offset(),
+                    sel.column_anchor,
+                    s.line_end_affinity_for(sel),
+                    -lines,
+                )
+            },
+            true,
+            cx,
+        );
+        let _ = window;
+    }
+
+    pub(super) fn select_page_down(
+        &mut self,
+        _: &SelectPageDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_single_line() {
+            return;
+        }
+        let Some(last_layout) = &self.last_layout else {
+            return;
+        };
+        let lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
+        self.select_all_cursors_to_with_affinity(
+            |s, sel| {
+                s.vertical_selection_target(
+                    sel.cursor_offset(),
+                    sel.column_anchor,
+                    s.line_end_affinity_for(sel),
+                    lines,
+                )
+            },
+            true,
+            cx,
+        );
+        let _ = window;
+    }
+
     pub(super) fn on_action_select_all(
         &mut self,
         _: &SelectAll,
@@ -1924,6 +2012,54 @@ impl<M: InputModeKind> InputBaseState<M> {
                     true,
                 )
             },
+            false,
+            cx,
+        );
+    }
+
+    pub(super) fn select_to_beginning_of_paragraph(
+        &mut self,
+        _: &SelectToBeginningOfParagraph,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.break_transaction_coalescing();
+        self.select_all_cursors_to(|s, sel| s.paragraph_start_at(sel.cursor_offset()), cx);
+    }
+
+    pub(super) fn select_to_end_of_paragraph(
+        &mut self,
+        _: &SelectToEndOfParagraph,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.break_transaction_coalescing();
+        self.select_all_cursors_to_with_affinity(
+            |s, sel| (s.paragraph_end_at(sel.cursor_offset()), true),
+            false,
+            cx,
+        );
+    }
+
+    pub(super) fn select_paragraph_backward(
+        &mut self,
+        _: &SelectParagraphBackward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.break_transaction_coalescing();
+        self.select_all_cursors_to(|s, sel| s.previous_paragraph_start_at(sel.cursor_offset()), cx);
+    }
+
+    pub(super) fn select_paragraph_forward(
+        &mut self,
+        _: &SelectParagraphForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.undo_manager.break_transaction_coalescing();
+        self.select_all_cursors_to_with_affinity(
+            |s, sel| (s.next_paragraph_end_at(sel.cursor_offset()), true),
             false,
             cx,
         );
@@ -2125,6 +2261,45 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         logical_end
+    }
+
+    /// Start of the *paragraph* holding `offset` — the logical line, even
+    /// when soft wrap splits it across several visual rows.
+    ///
+    /// AppKit separates this from the visual line: ⌃A
+    /// (`moveToBeginningOfParagraph:`) goes to the logical start, ⌘←
+    /// (`moveToLeftEndOfLine:`) to the visual one.
+    pub(super) fn paragraph_start_at(&self, offset: usize) -> usize {
+        let row = self.text.offset_to_point(offset).row;
+        self.text.line_start_offset(row)
+    }
+
+    /// End of the paragraph holding `offset`.
+    pub(super) fn paragraph_end_at(&self, offset: usize) -> usize {
+        let row = self.text.offset_to_point(offset).row;
+        self.text.line_end_offset(row)
+    }
+
+    /// Start of the paragraph *before* the one holding `offset`; the current
+    /// paragraph's start when the caret is not already on it.
+    pub(super) fn previous_paragraph_start_at(&self, offset: usize) -> usize {
+        let start = self.paragraph_start_at(offset);
+        if offset > start || start == 0 {
+            return start;
+        }
+        let row = self.text.offset_to_point(start.saturating_sub(1)).row;
+        self.text.line_start_offset(row)
+    }
+
+    /// End of the paragraph *after* the one holding `offset`; the current
+    /// paragraph's end when the caret is not already on it.
+    pub(super) fn next_paragraph_end_at(&self, offset: usize) -> usize {
+        let end = self.paragraph_end_at(offset);
+        if offset < end || end >= self.text.len() {
+            return end;
+        }
+        let row = self.text.offset_to_point((end + 1).min(self.text.len())).row;
+        self.text.line_end_offset(row)
     }
 
     /// Get indent string of next line.
@@ -2447,6 +2622,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let killed = self.kill_ranges_to_beginning_of_line();
+        self.remember_kill(&killed);
         self.delete_selections(
             true,
             EditIntent::Atomic,
@@ -2468,6 +2645,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let killed = self.kill_ranges_to_end_of_line();
+        self.remember_kill(&killed);
         self.delete_selections(
             true,
             EditIntent::Atomic,
@@ -2481,6 +2660,128 @@ impl<M: InputModeKind> InputBaseState<M> {
             window,
             cx,
         );
+    }
+
+    /// Remember what a *kill* is about to remove, so [`Self::yank`] can put it
+    /// back. AppKit's kill semantics: the removed text of every cursor is
+    /// concatenated, and an empty kill leaves the buffer alone.
+    fn remember_kill(&mut self, ranges: &[Range<usize>]) {
+        let mut killed = String::new();
+        for range in ranges {
+            killed.push_str(&self.text.slice(range.clone()).to_string());
+        }
+        if !killed.is_empty() {
+            self.kill_buffer = Some(killed);
+        }
+    }
+
+    /// The ranges `deleteToEndOfLine:` will remove, for [`Self::remember_kill`].
+    fn kill_ranges_to_end_of_line(&self) -> Vec<Range<usize>> {
+        self.selections
+            .iter()
+            .map(|sel| {
+                if !sel.is_empty() {
+                    return sel.start..sel.end;
+                }
+                let offset = sel.cursor_offset();
+                let mut end = self.end_of_line_at(offset, self.line_end_affinity_at(offset));
+                if end == offset {
+                    end = (end + 1).clamp(0, self.text.len());
+                }
+                offset..end
+            })
+            .collect()
+    }
+
+    /// The ranges `deleteToBeginningOfParagraph:` will remove.
+    fn kill_ranges_to_beginning_of_paragraph(&self) -> Vec<Range<usize>> {
+        self.selections
+            .iter()
+            .map(|sel| {
+                if !sel.is_empty() {
+                    return sel.start..sel.end;
+                }
+                let offset = sel.cursor_offset();
+                let mut start = self.paragraph_start_at(offset);
+                if start == offset {
+                    start = start.saturating_sub(1);
+                }
+                start..offset
+            })
+            .collect()
+    }
+
+    /// AppKit's `deleteToBeginningOfParagraph:`.
+    pub(super) fn delete_to_beginning_of_paragraph(
+        &mut self,
+        _: &DeleteToBeginningOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let killed = self.kill_ranges_to_beginning_of_paragraph();
+        self.remember_kill(&killed);
+        self.delete_selections(
+            true,
+            EditIntent::Atomic,
+            |s, offset| {
+                let mut start = s.paragraph_start_at(offset);
+                if start == offset {
+                    start = start.saturating_sub(1);
+                }
+                start..offset
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The ranges `deleteToBeginningOfLine:` will remove.
+    fn kill_ranges_to_beginning_of_line(&self) -> Vec<Range<usize>> {
+        self.selections
+            .iter()
+            .map(|sel| {
+                if !sel.is_empty() {
+                    return sel.start..sel.end;
+                }
+                let offset = sel.cursor_offset();
+                let mut start = self.start_of_line_at(offset, self.line_end_affinity_at(offset));
+                if start == offset {
+                    start = start.saturating_sub(1);
+                }
+                start..offset
+            })
+            .collect()
+    }
+
+    /// ⌃Y — put back what the last kill removed, at every cursor.
+    ///
+    /// AppKit's `yank:`; CotEditor lists it as a text-editing command. The
+    /// kill buffer is not the clipboard, so this never disturbs what the user
+    /// copied.
+    pub(super) fn yank(&mut self, _: &Yank, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_editable() {
+            return;
+        }
+        let Some(killed) = self.kill_buffer.clone() else {
+            return;
+        };
+        if killed.is_empty() {
+            return;
+        }
+        self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        if self.selections.is_single() {
+            self.replace_text_in_range_silent(None, &killed, window, cx);
+        } else {
+            // One kill text at every cursor, as one transaction.
+            let mut selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
+            selections.sort_by_key(|sel| sel.start);
+            let edits: Vec<(Range<usize>, String)> = selections
+                .iter()
+                .map(|sel| (sel.start..sel.end, killed.clone()))
+                .collect();
+            self.replace_text_in_ranges(&edits, window, cx);
+        }
+        self.scroll_to(self.cursor(), None, cx);
     }
 
     pub(super) fn delete_previous_word(

@@ -3,8 +3,10 @@ use gpui::{App, Context, Pixels, Point, Window};
 use sum_tree::Bias;
 
 use crate::input::{
-    InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
-    MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _,
+    InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp,
+    MoveParagraphBackward, MoveParagraphForward, MoveRight, MoveToBeginningOfParagraph,
+    MoveToEnd, MoveToEndOfParagraph, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp,
+    RopeExt as _,
     cursor::CursorSelection,
 };
 
@@ -431,6 +433,82 @@ impl<M: InputModeKind> InputBaseState<M> {
             |s, sel| {
                 let offset = s.end_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel));
                 // The caret belongs at the end of the visual row it is on.
+                (offset, s.preferred_column_for(offset), true)
+            },
+            Some(MoveDirection::Down),
+            window,
+            cx,
+        );
+    }
+
+    /// ⌃A — AppKit's `moveToBeginningOfParagraph:`, the *logical* line start.
+    ///
+    /// Distinct from [`Self::home`], which walks visual rows first when soft
+    /// wrap is on; CotEditor binds them to ⌃A and ⌘← respectively.
+    pub(super) fn move_to_beginning_of_paragraph(
+        &mut self,
+        _: &MoveToBeginningOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_all_cursors(
+            |s, sel| {
+                let offset = s.paragraph_start_at(sel.cursor_offset());
+                (offset, s.preferred_column_for(offset), false)
+            },
+            Some(MoveDirection::Up),
+            window,
+            cx,
+        );
+    }
+
+    /// ⌃E — AppKit's `moveToEndOfParagraph:`.
+    pub(super) fn move_to_end_of_paragraph(
+        &mut self,
+        _: &MoveToEndOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_all_cursors(
+            |s, sel| {
+                let offset = s.paragraph_end_at(sel.cursor_offset());
+                (offset, s.preferred_column_for(offset), true)
+            },
+            Some(MoveDirection::Down),
+            window,
+            cx,
+        );
+    }
+
+    /// AppKit's `moveParagraphBackward:`: to the previous paragraph's start,
+    /// or this one's when the caret is not already there.
+    pub(super) fn move_paragraph_backward(
+        &mut self,
+        _: &MoveParagraphBackward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_all_cursors(
+            |s, sel| {
+                let offset = s.previous_paragraph_start_at(sel.cursor_offset());
+                (offset, s.preferred_column_for(offset), false)
+            },
+            Some(MoveDirection::Up),
+            window,
+            cx,
+        );
+    }
+
+    /// AppKit's `moveParagraphForward:`.
+    pub(super) fn move_paragraph_forward(
+        &mut self,
+        _: &MoveParagraphForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_all_cursors(
+            |s, sel| {
+                let offset = s.next_paragraph_end_at(sel.cursor_offset());
                 (offset, s.preferred_column_for(offset), true)
             },
             Some(MoveDirection::Down),
