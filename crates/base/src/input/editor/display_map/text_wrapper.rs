@@ -1935,7 +1935,7 @@ mod tests {
         assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::Same), vec![5, 8]);
         // Hanging indents continuation rows by a fixed number of columns.
         assert_eq!(wrap("abcdefgh", 5., WrappingIndent::Hanging(3)), vec![5, 7]);
-        assert_eq!(wrap("abcdefgh", 8., WrappingIndent::Hanging(2)), vec![]);
+        assert_eq!(wrap("abcdefgh", 8., WrappingIndent::Hanging(2)), Vec::<usize>::new());
         assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::None), vec![2, 7]);
         assert!(wrap("", 0., WrappingIndent::None).is_empty());
         assert_eq!(wrap("abc", 0., WrappingIndent::None), vec![1, 2]);

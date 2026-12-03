@@ -3329,7 +3329,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.is_multi_line()
             && event.button == MouseButton::Left
             && event.click_count == 1
-            && (event.modifiers.platform || event.modifiers.control)
+            && !event.modifiers.alt
+            && if cfg!(target_os = "macos") {
+                event.modifiers.platform
+            } else {
+                event.modifiers.control
+            }
         {
             self.pending_command_click = Some((
                 event.position,
