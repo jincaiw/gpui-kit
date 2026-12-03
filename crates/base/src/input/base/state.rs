@@ -89,6 +89,7 @@ actions!(
         DeleteToBeginningOfLine,
         DeleteToEndOfLine,
         DeleteToBeginningOfParagraph,
+        DeleteToEndOfParagraph,
         DeleteToPreviousWordStart,
         DeleteToNextWordEnd,
         Indent,
@@ -2691,6 +2692,49 @@ impl<M: InputModeKind> InputBaseState<M> {
                 offset..end
             })
             .collect()
+    }
+
+    /// The ranges `deleteToEndOfParagraph:` will remove.
+    fn kill_ranges_to_end_of_paragraph(&self) -> Vec<Range<usize>> {
+        self.selections
+            .iter()
+            .map(|sel| {
+                if !sel.is_empty() {
+                    return sel.start..sel.end;
+                }
+                let offset = sel.cursor_offset();
+                let mut end = self.paragraph_end_at(offset);
+                if end == offset {
+                    end = (end + 1).min(self.text.len());
+                }
+                offset..end
+            })
+            .collect()
+    }
+
+    /// AppKit's `deleteToEndOfParagraph:`. Unlike visual-line deletion this
+    /// reaches the logical paragraph end even when the line wraps on screen.
+    pub(super) fn delete_to_end_of_paragraph(
+        &mut self,
+        _: &DeleteToEndOfParagraph,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let killed = self.kill_ranges_to_end_of_paragraph();
+        self.remember_kill(&killed);
+        self.delete_selections(
+            true,
+            EditIntent::Atomic,
+            |s, offset| {
+                let mut end = s.paragraph_end_at(offset);
+                if end == offset {
+                    end = (end + 1).min(s.text.len());
+                }
+                offset..end
+            },
+            window,
+            cx,
+        );
     }
 
     /// The ranges `deleteToBeginningOfParagraph:` will remove.
@@ -5942,6 +5986,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .on_action(
                 window.listener_for(&entity, InputBaseState::delete_to_beginning_of_paragraph),
             )
+            .on_action(window.listener_for(&entity, InputBaseState::delete_to_end_of_paragraph))
             .when(self.is_multi_line(), |this| {
                 this.on_action(window.listener_for(
                     &entity,
