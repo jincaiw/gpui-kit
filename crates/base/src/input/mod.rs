@@ -98,7 +98,9 @@ pub use diagnostics::{
     Diagnostic, DiagnosticEntry, DiagnosticRelatedInformation, DiagnosticSet, DiagnosticSeverity,
     DiagnosticSummary, DiagnosticTag, RelatedInformation,
 };
-pub use display_map::{BufferPoint, DisplayMap, DisplayPoint, FoldRange, WrappingIndent};
+pub use display_map::{
+    BaseWritingDirection, BufferPoint, DisplayMap, DisplayPoint, FoldRange, WrappingIndent,
+};
 pub use editor::{Editor, EditorLineNumberRenderer, EditorState};
 pub use highlighting::{
     DiagnosticColors, FoldIconRenderer, FoldPlaceholderRenderer, HighlightStyleResolver,

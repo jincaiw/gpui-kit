@@ -4,9 +4,8 @@ use sum_tree::Bias;
 
 use crate::input::{
     InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp,
-    MoveParagraphBackward, MoveParagraphForward, MoveRight, MoveToBeginningOfParagraph,
-    MoveToEnd, MoveToEndOfParagraph, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp,
-    RopeExt as _,
+    MoveParagraphBackward, MoveParagraphForward, MoveRight, MoveToBeginningOfParagraph, MoveToEnd,
+    MoveToEndOfParagraph, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _,
     cursor::CursorSelection,
 };
 

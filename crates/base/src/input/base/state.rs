@@ -3,6 +3,8 @@
 //! Based on the `Input` example from the `gpui` crate.
 //! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
 use gpui::TextAlign;
+
+use crate::input::display_map::BaseWritingDirection;
 use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
@@ -545,8 +547,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Snapshot used to implement AppKit's Command-click insertion-point toggle.
     /// The ordinary mouse-down path still runs (so a drag behaves normally);
     /// on mouse-up at the same point we restore this set and toggle the point.
-    pub(super) pending_command_click:
-        Option<(Point<Pixels>, usize, Vec<CursorSelection>, bool)>,
+    pub(super) pending_command_click: Option<(Point<Pixels>, usize, Vec<CursorSelection>, bool)>,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
     /// The selection a long press made, with its handles and edit menu.
@@ -554,6 +555,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) disabled: bool,
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
+    /// The direction paragraphs are laid out in; see [`BaseWritingDirection`].
+    pub(crate) base_writing_direction: BaseWritingDirection,
     pub(super) masked: bool,
     pub(super) clean_on_escape: bool,
     /// What the last *kill* removed, for [`Self::yank`].
@@ -957,6 +960,29 @@ impl<M: InputModeKind> InputBaseState<M> {
             .code_actions(code_actions)
     }
 
+    /// The direction paragraphs are laid out in.
+    pub fn base_writing_direction(&self) -> BaseWritingDirection {
+        self.base_writing_direction
+    }
+
+    /// Set the direction paragraphs are laid out in.
+    ///
+    /// A native text view calls this `baseWritingDirection`: it decides which
+    /// edge a paragraph starts at, even when the paragraph's own characters read
+    /// the other way. [`BaseWritingDirection::Natural`] restores the guess from
+    /// the content.
+    pub fn set_base_writing_direction(
+        &mut self,
+        direction: BaseWritingDirection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.base_writing_direction == direction {
+            return;
+        }
+        self.base_writing_direction = direction;
+        cx.notify();
+    }
+
     pub fn set_text_align(&mut self, text_align: TextAlign, cx: &mut Context<Self>) {
         if !self.is_single_line() || self.text_align == text_align {
             return;
@@ -1088,6 +1114,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             disabled: false,
             readonly: false,
             text_align: TextAlign::Left,
+            base_writing_direction: BaseWritingDirection::default(),
             masked: false,
             clean_on_escape: false,
             kill_buffer: None,
@@ -2066,7 +2093,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         self.undo_manager.break_transaction_coalescing();
-        self.select_all_cursors_to(|s, sel| s.previous_paragraph_start_at(sel.cursor_offset()), cx);
+        self.select_all_cursors_to(
+            |s, sel| s.previous_paragraph_start_at(sel.cursor_offset()),
+            cx,
+        );
     }
 
     pub(super) fn select_paragraph_forward(
@@ -2316,7 +2346,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         if offset < end || end >= self.text.len() {
             return end;
         }
-        let row = self.text.offset_to_point((end + 1).min(self.text.len())).row;
+        let row = self
+            .text
+            .offset_to_point((end + 1).min(self.text.len()))
+            .row;
         self.text.line_end_offset(row)
     }
 
@@ -2480,8 +2513,23 @@ impl<M: InputModeKind> InputBaseState<M> {
             || c.is_ascii_punctuation()
             || matches!(
                 c,
-                '“' | '”' | '‘' | '’' | '—' | '–' | '…' | '、' | '。' | '，' | '：'
-                    | '；' | '！' | '？' | '（' | '）' | '《' | '》'
+                '“' | '”'
+                    | '‘'
+                    | '’'
+                    | '—'
+                    | '–'
+                    | '…'
+                    | '、'
+                    | '。'
+                    | '，'
+                    | '：'
+                    | '；'
+                    | '！'
+                    | '？'
+                    | '（'
+                    | '）'
+                    | '《'
+                    | '》'
             )
     }
 
@@ -2557,11 +2605,23 @@ impl<M: InputModeKind> InputBaseState<M> {
             && self.followed_by_smart_char(&range);
         let takes_following = !takes_preceding
             && range.end < self.text.len()
-            && self.text.chars_at(range.end).next().is_some_and(|c| c == ' ')
+            && self
+                .text
+                .chars_at(range.end)
+                .next()
+                .is_some_and(|c| c == ' ')
             && self.preceded_by_smart_char(&range);
         if takes_preceding || takes_following {
-            let start = if takes_preceding { range.start - 1 } else { range.start };
-            let end = if takes_following { range.end + 1 } else { range.end };
+            let start = if takes_preceding {
+                range.start - 1
+            } else {
+                range.start
+            };
+            let end = if takes_following {
+                range.end + 1
+            } else {
+                range.end
+            };
             self.set_selected_range(start..end, cx);
         }
     }
@@ -2579,7 +2639,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         range: &Range<usize>,
         typed: &str,
     ) -> Option<(Range<usize>, String)> {
-        if !range.is_empty() || !self.active_selection().is_empty() || !self.selections.is_single() {
+        if !range.is_empty() || !self.active_selection().is_empty() || !self.selections.is_single()
+        {
             return None;
         }
         let character = typed.chars().next()?;
@@ -2602,7 +2663,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             return Some((range.clone(), replacement.to_string()));
         }
 
-        if character == '-' && self.automatic_dash_substitution
+        if character == '-'
+            && self.automatic_dash_substitution
             && let Some((previous, '-')) = self.previous_char_range(range.start)
         {
             // AppKit's `NSTextCheckingTypeDash` picks the dash by context: a
@@ -2616,11 +2678,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             return Some((previous, dash.to_string()));
         }
 
-        if character == ' ' && self.automatic_period_substitution
+        if character == ' '
+            && self.automatic_period_substitution
             && let Some((previous_space, ' ')) = self.previous_char_range(range.start)
             && self
                 .previous_char_range(previous_space.start)
-                .is_some_and(|(_, ch)| ch.is_alphanumeric() || matches!(ch, ')' | ']' | '}' | '”' | '’'))
+                .is_some_and(|(_, ch)| {
+                    ch.is_alphanumeric() || matches!(ch, ')' | ']' | '}' | '”' | '’')
+                })
         {
             return Some((previous_space, ". ".to_string()));
         }
@@ -4131,7 +4196,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             // A word copied at word granularity gains one spacing space per
             // side the document asks for; any other paste is verbatim.
             if self.smart_insert_delete
-                && clipboard.metadata().is_some_and(|m| m == Self::SMART_PASTE_METADATA)
+                && clipboard
+                    .metadata()
+                    .is_some_and(|m| m == Self::SMART_PASTE_METADATA)
             {
                 new_text = self.smart_insert_spacing(&new_text);
             }
@@ -6299,31 +6366,17 @@ impl<M: InputModeKind> InputBaseState<M> {
             )
             .on_action(window.listener_for(&entity, InputBaseState::delete_to_end_of_paragraph))
             .when(self.is_multi_line(), |this| {
-                this.on_action(window.listener_for(
-                    &entity,
-                    InputBaseState::move_to_beginning_of_paragraph,
-                ))
-                .on_action(window.listener_for(
-                    &entity,
-                    InputBaseState::move_to_end_of_paragraph,
-                ))
-                .on_action(window.listener_for(
-                    &entity,
-                    InputBaseState::move_paragraph_backward,
-                ))
+                this.on_action(
+                    window.listener_for(&entity, InputBaseState::move_to_beginning_of_paragraph),
+                )
+                .on_action(window.listener_for(&entity, InputBaseState::move_to_end_of_paragraph))
+                .on_action(window.listener_for(&entity, InputBaseState::move_paragraph_backward))
                 .on_action(window.listener_for(&entity, InputBaseState::move_paragraph_forward))
-                .on_action(window.listener_for(
-                    &entity,
-                    InputBaseState::select_to_beginning_of_paragraph,
-                ))
-                .on_action(window.listener_for(
-                    &entity,
-                    InputBaseState::select_to_end_of_paragraph,
-                ))
-                .on_action(window.listener_for(
-                    &entity,
-                    InputBaseState::select_paragraph_backward,
-                ))
+                .on_action(
+                    window.listener_for(&entity, InputBaseState::select_to_beginning_of_paragraph),
+                )
+                .on_action(window.listener_for(&entity, InputBaseState::select_to_end_of_paragraph))
+                .on_action(window.listener_for(&entity, InputBaseState::select_paragraph_backward))
                 .on_action(window.listener_for(&entity, InputBaseState::select_paragraph_forward))
                 .on_action(window.listener_for(&entity, InputBaseState::select_page_up))
                 .on_action(window.listener_for(&entity, InputBaseState::select_page_down))

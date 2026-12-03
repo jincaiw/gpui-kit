@@ -40,6 +40,29 @@ pub enum WrappingIndent {
     Hanging(u32),
 }
 
+/// The direction a paragraph is laid out in, independent of its content.
+///
+/// A native text view has `baseWritingDirection`: the direction a paragraph
+/// reads in, which decides its natural alignment even when the paragraph is
+/// entirely made of characters whose own direction is the opposite — an English
+/// sentence inside a right-to-left document still starts at the right edge.
+/// Without it, alignment has to be guessed from the first strong character
+/// (UAX #9 P2/P3), and a paragraph that opens with a number or a quotation mark
+/// can be guessed the wrong way.
+///
+/// [`BaseWritingDirection::Natural`] is the guess, and is what an editor that has
+/// no direction set uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BaseWritingDirection {
+    /// Infer each paragraph's direction from its first strong character.
+    #[default]
+    Natural,
+    /// Lay every paragraph out left to right.
+    LeftToRight,
+    /// Lay every paragraph out right to left.
+    RightToLeft,
+}
+
 /// Unmodified upstream character-first algorithm is the independent differential-test oracle.
 #[cfg(test)]
 fn measured_wrap_boundaries(
@@ -1428,14 +1451,21 @@ impl LineLayout {
         }
     }
 
-    /// The edge a paragraph starts at: the right for one whose first strong
-    /// character reads right to left (UAX #9, P2 and P3), else the left.
-    pub(crate) fn start_align(&self) -> TextAlign {
-        let direction = self
-            .wrapped_lines
-            .iter()
-            .map(|row| unicode_bidi::get_base_direction(row.text.as_ref()))
-            .find(|direction| *direction != unicode_bidi::Direction::Mixed);
+    /// The edge a paragraph starts at.
+    ///
+    /// [`BaseWritingDirection::Natural`] infers it from the first strong
+    /// character (UAX #9, P2 and P3); an explicit direction wins over the
+    /// content, which is what a native text view's `baseWritingDirection` does.
+    pub(crate) fn start_align(&self, direction: BaseWritingDirection) -> TextAlign {
+        let direction = match direction {
+            BaseWritingDirection::LeftToRight => return TextAlign::Left,
+            BaseWritingDirection::RightToLeft => return TextAlign::Right,
+            BaseWritingDirection::Natural => self
+                .wrapped_lines
+                .iter()
+                .map(|row| unicode_bidi::get_base_direction(row.text.as_ref()))
+                .find(|direction| *direction != unicode_bidi::Direction::Mixed),
+        };
         if direction == Some(unicode_bidi::Direction::Rtl) {
             TextAlign::Right
         } else {
@@ -1935,7 +1965,10 @@ mod tests {
         assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::Same), vec![5, 8]);
         // Hanging indents continuation rows by a fixed number of columns.
         assert_eq!(wrap("abcdefgh", 5., WrappingIndent::Hanging(3)), vec![5, 7]);
-        assert_eq!(wrap("abcdefgh", 8., WrappingIndent::Hanging(2)), Vec::<usize>::new());
+        assert_eq!(
+            wrap("abcdefgh", 8., WrappingIndent::Hanging(2)),
+            Vec::<usize>::new()
+        );
         assert_eq!(wrap("  abcdefgh", 5., WrappingIndent::None), vec![2, 7]);
         assert!(wrap("", 0., WrappingIndent::None).is_empty());
         assert_eq!(wrap("abc", 0., WrappingIndent::None), vec![1, 2]);
@@ -2632,6 +2665,49 @@ mod tests {
         assert_eq!(line.wrapped_lines.as_slice(), [0..5, 5..13, 13..21, 21..24]);
     }
 
+    /// An explicit base direction wins over the content, as a native text view's
+    /// `baseWritingDirection` does: an English paragraph in a right-to-left
+    /// document still starts at the right edge, and the reverse.
+    #[test]
+    fn an_explicit_direction_overrides_the_content() {
+        let row = |text: &str, width: f32| {
+            let mut row = InputLine::from(ShapedLine::default());
+            row.text = text.to_owned().into();
+            row.width = px(width);
+            row
+        };
+        let english = LineLayout::new().inline_lines(smallvec::smallvec![row("hello", 40.)]);
+        assert_eq!(
+            english.start_align(BaseWritingDirection::Natural),
+            TextAlign::Left,
+            "the guess reads English as left to right"
+        );
+        assert_eq!(
+            english.start_align(BaseWritingDirection::RightToLeft),
+            TextAlign::Right,
+            "an explicit direction overrides the guess"
+        );
+
+        let arabic = LineLayout::new().inline_lines(smallvec::smallvec![row("مرحبا", 40.)]);
+        assert_eq!(
+            arabic.start_align(BaseWritingDirection::Natural),
+            TextAlign::Right
+        );
+        assert_eq!(
+            arabic.start_align(BaseWritingDirection::LeftToRight),
+            TextAlign::Left,
+            "an explicit direction overrides the guess"
+        );
+
+        // A paragraph with no strong character at all is the case the guess
+        // cannot get right; the explicit direction settles it.
+        let neutral = LineLayout::new().inline_lines(smallvec::smallvec![row("12 !", 30.)]);
+        assert_eq!(
+            neutral.start_align(BaseWritingDirection::RightToLeft),
+            TextAlign::Right
+        );
+    }
+
     #[test]
     fn a_paragraph_starts_at_the_edge_it_reads_from() {
         let row = |text: &str, width: f32| {
@@ -2643,8 +2719,11 @@ mod tests {
         // Arabic-Indic digits are weak, so the first strong character decides.
         let mut arabic = LineLayout::new()
             .inline_lines(smallvec::smallvec![row("١٢ مرحبا", 60.), row("hello", 40.)]);
-        assert_eq!(arabic.start_align(), TextAlign::Right);
-        arabic.align = arabic.start_align();
+        assert_eq!(
+            arabic.start_align(BaseWritingDirection::Natural),
+            TextAlign::Right
+        );
+        arabic.align = arabic.start_align(BaseWritingDirection::Natural);
         assert_eq!(
             arabic.row_x(0, px(100.)),
             px(40.),
@@ -2653,9 +2732,15 @@ mod tests {
         assert_eq!(arabic.row_x(1, px(100.)), px(60.));
 
         let english = LineLayout::new().inline_lines(smallvec::smallvec![row("hi مرحبا", 60.)]);
-        assert_eq!(english.start_align(), TextAlign::Left);
+        assert_eq!(
+            english.start_align(BaseWritingDirection::Natural),
+            TextAlign::Left
+        );
         let neutral = LineLayout::new().inline_lines(smallvec::smallvec![row("12 !", 30.)]);
-        assert_eq!(neutral.start_align(), TextAlign::Left);
+        assert_eq!(
+            neutral.start_align(BaseWritingDirection::Natural),
+            TextAlign::Left
+        );
     }
 
     #[test]

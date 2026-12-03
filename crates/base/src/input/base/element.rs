@@ -3631,7 +3631,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             line.align = if state.is_single_line() || state.is_code_editor() {
                 state.text_align
             } else {
-                line.start_align()
+                line.start_align(state.base_writing_direction())
             };
         }
 
