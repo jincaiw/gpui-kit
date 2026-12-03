@@ -5938,6 +5938,40 @@ impl<M: InputModeKind> InputBaseState<M> {
             .on_action(window.listener_for(&entity, InputBaseState::move_to_next_word))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_start))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_end))
+            .on_action(window.listener_for(&entity, InputBaseState::yank))
+            .on_action(
+                window.listener_for(&entity, InputBaseState::delete_to_beginning_of_paragraph),
+            )
+            .when(self.is_multi_line(), |this| {
+                this.on_action(window.listener_for(
+                    &entity,
+                    InputBaseState::move_to_beginning_of_paragraph,
+                ))
+                .on_action(window.listener_for(
+                    &entity,
+                    InputBaseState::move_to_end_of_paragraph,
+                ))
+                .on_action(window.listener_for(
+                    &entity,
+                    InputBaseState::move_paragraph_backward,
+                ))
+                .on_action(window.listener_for(&entity, InputBaseState::move_paragraph_forward))
+                .on_action(window.listener_for(
+                    &entity,
+                    InputBaseState::select_to_beginning_of_paragraph,
+                ))
+                .on_action(window.listener_for(
+                    &entity,
+                    InputBaseState::select_to_end_of_paragraph,
+                ))
+                .on_action(window.listener_for(
+                    &entity,
+                    InputBaseState::select_paragraph_backward,
+                ))
+                .on_action(window.listener_for(&entity, InputBaseState::select_paragraph_forward))
+                .on_action(window.listener_for(&entity, InputBaseState::select_page_up))
+                .on_action(window.listener_for(&entity, InputBaseState::select_page_down))
+            })
             .on_action(window.listener_for(&entity, InputBaseState::show_character_palette))
             .on_action({
                 let entity = entity.clone();
