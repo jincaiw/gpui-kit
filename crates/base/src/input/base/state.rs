@@ -2325,7 +2325,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// End of the paragraph holding `offset`.
     pub(super) fn paragraph_end_at(&self, offset: usize) -> usize {
         let row = self.text.offset_to_point(offset).row;
-        self.text.line_end_offset(row)
+        self.line_contents_end_at(self.text.line_end_offset(row))
+    }
+
+    /// The end of a line's *contents*, excluding any line ending.
+    ///
+    /// `line_end_offset` includes the terminator, and for CRLF that is two
+    /// characters. Deleting "to the end of the paragraph" must not take half of
+    /// a CRLF pair, which is what CotEditor's `lineContentsEndIndex` avoids —
+    /// and what macOS 27's AppKit gets wrong (FB25382354).
+    fn line_contents_end_at(&self, line_end: usize) -> usize {
+        let mut end = line_end;
+        while end > 0 {
+            match self.text.char_at(end - 1) {
+                Some('\n') | Some('\r') => end -= 1,
+                _ => break,
+            }
+        }
+        end
     }
 
     /// Start of the paragraph *before* the one holding `offset`; the current
