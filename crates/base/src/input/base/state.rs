@@ -2085,7 +2085,19 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.undo_manager.break_transaction_coalescing();
         self.select_all_cursors_to_with_affinity(
-            |s, sel| (s.paragraph_end_at(sel.cursor_offset()), true),
+            |s, sel| {
+                let offset = sel.cursor_offset();
+                let end = s.paragraph_end_at(offset);
+                // Already at (or past) a paragraph end: step to the next one, so
+                // an empty line is its own stop. CotEditor's
+                // `moveParagraphForwardAndModifySelection` walks 7 → 15 → 16 → 20.
+                let end = if end <= offset && offset < s.text.len() {
+                    s.next_paragraph_end_at(offset)
+                } else {
+                    end
+                };
+                (end, true)
+            },
             false,
             cx,
         );
@@ -2379,11 +2391,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         if offset < end || end >= self.text.len() {
             return end;
         }
-        let row = self
-            .text
-            .offset_to_point((end + 1).min(self.text.len()))
-            .row;
-        self.text.line_end_offset(row)
+        // Step to the *start* of the next row rather than `end + 1`. A line's
+        // terminator byte belongs to the line it ends, so 15 + 1 = 16 still
+        // resolves to row 1 in "abc def\nghi jkl\n\nmno" — the empty line at
+        // byte 16 was skipped and the walk jumped straight to 20.
+        // An empty line's end is its own start, so stepping onto it would leave
+        // the caret where it was. Keep walking until the end actually moves.
+        let mut row = self.text.offset_to_point(end).row + 1;
+        while row < self.text.lines_len() {
+            let line_end = self
+                .line_contents_end_at(self.text.line_end_offset(row))
+                .max(self.text.line_start_offset(row));
+            if line_end > offset {
+                return line_end;
+            }
+            row += 1;
+        }
+        self.text.len()
     }
 
     /// Get indent string of next line.
@@ -12526,6 +12550,32 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "a|b|c");
+    }
+
+    #[gpui::test]
+    fn test_paragraph_walk_includes_the_empty_line(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("abc def\nghi jkl\n\nmno", window, cx);
+                // CotEditor's moveParagraphForwardAndModifySelection: the empty
+                // line at byte 16 is its own stop.
+                let mut offset = 2;
+                let mut seen = Vec::new();
+                for _ in 0..4 {
+                    let end = state.paragraph_end_at(offset);
+                    let end = if end <= offset && offset < state.text.len() {
+                        state.next_paragraph_end_at(offset)
+                    } else {
+                        end
+                    };
+                    seen.push(end);
+                    offset = end;
+                }
+                assert_eq!(seen, vec![7, 15, 16, 20], "paragraph stops");
+            });
+        });
     }
 
     #[gpui::test]
