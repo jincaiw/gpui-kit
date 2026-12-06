@@ -4609,6 +4609,22 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// replaces the selection instead.
     /// The view scrolls to the new selection.
     pub fn add_selection(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.add_selection_inner(range, false, cx);
+    }
+
+    /// Add a disjoint selection, make it active, and scroll to it.
+    pub fn add_selection_and_activate(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.add_selection_inner(range, true, cx);
+    }
+
+    /// The current selection ranges in editor order, with the active range first.
+    pub fn selection_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.selections
+            .iter()
+            .map(|selection| selection.start..selection.end)
+    }
+
+    fn add_selection_inner(&mut self, range: Range<usize>, activate: bool, cx: &mut Context<Self>) {
         if !self.is_multi_line() {
             self.set_selected_range(range, cx);
             return;
@@ -4626,7 +4642,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         let end = self.cursor_boundary(self.text.clip_offset(range.end, end_bias), Bias::Left);
 
         for sel in self.selections.iter() {
-            if sel.start <= start && end <= sel.end {
+            if (sel.start <= start && end <= sel.end)
+                || (activate && sel.start < end && start < sel.end)
+            {
                 return;
             }
         }
@@ -4639,45 +4657,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         let id = self.selections.generate_id();
         let mut selection = CursorSelection::new(id, start, end);
         selection.column_anchor = self.preferred_column_for(end);
-        self.selections.add(selection);
-        self.selections.merge_overlapping();
-        self.scroll_to(end, None, cx);
-        cx.notify();
-    }
-
-    /// Add a selection and make it the active one, keeping the existing ones.
-    ///
-    /// The active selection is the first entry in the collection, so an added
-    /// range is inserted there rather than appended. CotEditor's `selectWord`
-    /// uses this shape: it appends the next occurrence to `selectedRanges` and
-    /// scrolls to it, leaving the earlier occurrences highlighted.
-    pub fn add_selection_and_activate(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        if !self.is_multi_line() {
-            self.set_selected_range(range, cx);
-            return;
-        }
-        let range = self.normalize_token_range(range);
-        let end_bias = if range.start == range.end {
-            Bias::Left
+        if activate {
+            self.selections.insert_active(selection);
         } else {
-            Bias::Right
-        };
-        let start = self.cursor_boundary(range.start, Bias::Left);
-        let end = self.cursor_boundary(self.text.clip_offset(range.end, end_bias), Bias::Left);
-        for sel in self.selections.iter() {
-            if sel.start <= start && end <= sel.end {
-                return;
-            }
+            self.selections.add(selection);
+            self.selections.merge_overlapping();
         }
-        self.undo_manager.break_transaction_coalescing();
-        self.selected_word_range = None;
-        self.pause_blink_cursor(cx);
-        M::hide_context_menu(self, cx);
-        M::clear_inline_completion(self, cx);
-        let id = self.selections.generate_id();
-        let mut selection = CursorSelection::new(id, start, end);
-        selection.column_anchor = self.preferred_column_for(end);
-        self.selections.insert_active(selection);
         self.scroll_to(end, None, cx);
         cx.notify();
     }
