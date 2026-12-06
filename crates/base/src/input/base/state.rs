@@ -5103,7 +5103,13 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn next_boundary(&self, offset: usize) -> usize {
-        let offset = self.cursor_boundary(next_grapheme_boundary(&self.text, offset), Bias::Right);
+        let mut offset = next_grapheme_boundary(&self.text, offset);
+        // A CRLF is one line ending; a caret must not stop between its halves.
+        // Stepping forward out of "\r|\n" therefore crosses both characters.
+        if self.text.char_at(offset) == Some('\n') && self.text.char_at(offset - 1) == Some('\r') {
+            offset += 1;
+        }
+        let offset = self.cursor_boundary(offset, Bias::Right);
         self.clamp_offset_to_visible_forward(offset)
     }
 
