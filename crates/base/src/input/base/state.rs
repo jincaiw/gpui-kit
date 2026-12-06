@@ -5106,7 +5106,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let mut offset = next_grapheme_boundary(&self.text, offset);
         // A CRLF is one line ending; a caret must not stop between its halves.
         // Stepping forward out of "\r|\n" therefore crosses both characters.
-        if self.text.char_at(offset) == Some('\n') && self.text.char_at(offset - 1) == Some('\r') {
+        if self.text.char_at(offset) == Some('\r') && self.text.char_at(offset + 1) == Some('\n') {
             offset += 1;
         }
         let offset = self.cursor_boundary(offset, Bias::Right);
@@ -12508,6 +12508,22 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "a|b|c");
+    }
+
+    #[gpui::test]
+    fn test_next_boundary_crosses_a_crlf_pair(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("e\u{301}x\r\ny", window, cx);
+                assert_eq!(state.value(), "e\u{301}x\r\ny", "set_value must keep CRLF");
+                // Bytes: "e" 0, U+0301 1..3, "x" 3, "\r" 4, "\n" 5, "y" 6.
+                assert_eq!(state.next_boundary(0), 3, "past the e+U+0301 cluster");
+                assert_eq!(state.next_boundary(3), 6, "past both bytes of the CRLF");
+                assert_eq!(state.previous_boundary(6), 4, "back to the CRLF start");
+            });
+        });
     }
 
     #[gpui::test]
