@@ -2241,11 +2241,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             if raw >= location || location == 0 {
                 return raw;
             }
-            // Upstream searches `[nextIndex, location]` — the whole span the
-            // step covers — so a delimiter just behind the caret is found and
-            // the step continues past it. (CotEditor `nextWord(from:forward:)`,
-            // the `trimmedRange` search.)
-            let end = back(location);
+            // Skip the character adjacent to the caret, as upstream does, so a
+            // delimiter right behind the cursor is not found again.
+            let end = back(location.saturating_sub(1));
             if raw >= end {
                 return raw;
             }
