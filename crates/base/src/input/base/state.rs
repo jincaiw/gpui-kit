@@ -2292,12 +2292,41 @@ impl<M: InputModeKind> InputBaseState<M> {
             {
                 let visual_start = logical_start + range.start;
                 if offset != visual_start {
-                    return visual_start;
+                    // Smart Home applies to the visual line too: stop at the
+                    // indent before the row start.
+                    let indent_end = self.indent_end_at(visual_start);
+                    return if offset > indent_end {
+                        indent_end
+                    } else {
+                        visual_start
+                    };
                 }
             }
         }
 
+        // Smart Home: CotEditor's `locationOfBeginningOfLine` walks visual start
+        // → just after the indent → logical start, so ⇧⌘← in "    abc.def ghi"
+        // reaches 4 before it reaches 0.
+        let indent_end = self.indent_end_at(logical_start);
+        if offset > indent_end {
+            return indent_end;
+        }
+
         logical_start
+    }
+
+    /// The offset just past the leading blanks of the line starting at `start`.
+    fn indent_end_at(&self, start: usize) -> usize {
+        let row = self.text.offset_to_point(start).row;
+        let end = self.text.line_end_offset(row);
+        let mut offset = start;
+        while offset < end {
+            match self.text.char_at(offset) {
+                Some(' ' | '\t') => offset += 1,
+                _ => break,
+            }
+        }
+        offset
     }
 
     pub(super) fn end_of_line_at(&self, offset: usize, line_end_affinity: bool) -> usize {
@@ -12550,6 +12579,27 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "a|b|c");
+    }
+
+    #[gpui::test]
+    fn test_start_of_line_reaches_the_indent(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("    abc.def ghi", window, cx);
+                // CotEditor's locationOfBeginningOfLine: 11 → 4 (after the indent).
+                let row = state.text.offset_to_point(11).row;
+                let logical_start = state.text.line_start_offset(row);
+                assert_eq!(
+                    (row, logical_start, state.indent_end_at(logical_start)),
+                    (0, 0, 4),
+                    "line geometry"
+                );
+                assert_eq!(state.start_of_line_at(11, false), 4, "indent stop");
+                assert_eq!(state.start_of_line_at(4, false), 0, "then the line start");
+            });
+        });
     }
 
     #[gpui::test]
