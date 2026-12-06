@@ -2894,7 +2894,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             false,
             EditIntent::Backspace,
-            |s, offset| s.soft_tab_deletion(offset).unwrap_or_else(|| s.previous_boundary(offset)..offset),
+            |s, offset| {
+                s.soft_tab_deletion(offset)
+                    .unwrap_or_else(|| s.previous_boundary(offset)..offset)
+            },
             window,
             cx,
         );
@@ -5006,20 +5009,25 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// of them), a backspace removes a whole soft tab — `tab_size` spaces on a
     /// tab stop, or the remainder back to the previous stop.
     fn soft_tab_deletion(&self, offset: usize) -> Option<std::ops::Range<usize>> {
-        if !self.indent_with_tab {
+        let tab = self.mode.tab_size();
+        if !M::CODE_EDITOR || tab.hard_tabs || tab.tab_size == 0 {
             return None;
         }
-        let tab_width = self.mode.tab_size().tab_size;
-        if tab_width == 0 || offset > self.text.len() {
+
+        let mut before = self.text.chars_at(offset);
+        let mut column = 0;
+        while let Some(ch) = before.prev() {
+            match ch {
+                ' ' => column += 1,
+                '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}' => break,
+                _ => return None,
+            }
+        }
+        if column < 2 {
             return None;
         }
-        let line_start = self.text.slice(..offset).to_string().rfind('\n').map_or(0, |i| i + 1);
-        let before = self.text.slice(line_start..offset).to_string();
-        if before.len() < 2 || !before.bytes().all(|b| b == b' ') {
-            return None;
-        }
-        let column = before.len();
-        let target = if column % tab_width == 0 { tab_width } else { column % tab_width };
+
+        let target = (column - 1) % tab.tab_size + 1;
         Some(offset - target..offset)
     }
 
