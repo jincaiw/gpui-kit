@@ -2952,6 +2952,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         let killed = self.kill_ranges_to_end_of_line();
+        if killed.iter().all(Range::is_empty) {
+            return;
+        }
         self.remember_kill(&killed);
         self.delete_selections(
             true,
@@ -2989,17 +2992,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         {
             return offset..offset;
         }
-        let affinity = self.line_end_affinity_at(offset);
-        // At a wrap boundary the caret is already at the visual line end, so
-        // there is nothing to delete — CotEditor's `deleteToEndOfSoftWrappedLineEnd`
-        // asserts the text and the carets are unchanged. Falling through to
-        // `end_of_line_at` here would resolve the *next* row and eat a line.
-        if self.soft_wrap && self.is_code_editor() && self.line_end_at(offset, true, true) == offset
-        {
+        let contents_end = self.paragraph_end_at(offset);
+        let mut visual_end = self.line_end_at(offset, self.cursor_line_end_affinity, true);
+        // The same offset can be the end of one visual row or the start of the next.
+        // The line-end movement sets trailing affinity for the insertion points.
+        if visual_end == offset && offset < contents_end {
             return offset..offset;
         }
-        let mut visual_end = self.end_of_line_at(offset, affinity);
-        let contents_end = self.paragraph_end_at(offset);
         if visual_end > contents_end {
             let mut after_contents = self.text.chars_at(contents_end);
             if after_contents.next() == Some('\r') && after_contents.next() == Some('\n') {
