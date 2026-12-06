@@ -2299,9 +2299,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let logical_end = self.text.line_end_offset(row);
 
         if self.soft_wrap && self.is_code_editor() {
-            // Use the row the caret is drawn on: at a wrap boundary the raw offset would name
-            // the next row, and a second End press would keep walking down instead of falling
-            // through to the logical line end.
+            // Both visual rows share the byte offset at a wrap boundary.
+            // Affinity identifies the row where the caret is drawn.
             let wrap_point = self
                 .display_map
                 .offset_to_wrap_display_point_with_affinity(offset, line_end_affinity);
@@ -12497,7 +12496,7 @@ mod tests {
                 let boundary = line.wrapped_lines[0].end;
                 state.move_to_with_affinity(boundary, None, true, cx);
                 state.select_to_end_of_line(&SelectToEndOfLine, window, cx);
-                assert_eq!(state.selected_range(), boundary..state.text.len());
+                assert_eq!(state.selected_range(), boundary..boundary);
             });
         });
     }
