@@ -2939,11 +2939,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             true,
             EditIntent::Atomic,
             |s, offset| {
-                let mut start = s.start_of_line_at(offset, s.line_end_affinity_at(offset));
-                if start == offset {
-                    start = start.saturating_sub(1);
-                }
-                start..offset
+                let start = s.start_of_line_at(offset, s.line_end_affinity_at(offset));
+                s.backward_kill_range(start, offset)
             },
             window,
             cx,
@@ -3081,6 +3078,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.kill_run = true;
     }
 
+    /// At a line start, include the preceding grapheme so deletion and Yank
+    /// use both bytes of a CRLF line ending.
+    fn backward_kill_range(&self, start: usize, offset: usize) -> Range<usize> {
+        if start == offset {
+            previous_grapheme_boundary(&self.text, offset)..offset
+        } else {
+            start..offset
+        }
+    }
+
     /// The ranges `deleteToBeginningOfParagraph:` will remove.
     fn kill_ranges_to_beginning_of_paragraph(&self) -> Vec<Range<usize>> {
         self.selections
@@ -3090,11 +3097,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                     return sel.start..sel.end;
                 }
                 let offset = sel.cursor_offset();
-                let mut start = self.paragraph_start_at(offset);
-                if start == offset {
-                    start = start.saturating_sub(1);
-                }
-                start..offset
+                let start = self.paragraph_start_at(offset);
+                self.backward_kill_range(start, offset)
             })
             .collect()
     }
@@ -3112,11 +3116,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             true,
             EditIntent::Atomic,
             |s, offset| {
-                let mut start = s.paragraph_start_at(offset);
-                if start == offset {
-                    start = start.saturating_sub(1);
-                }
-                start..offset
+                let start = s.paragraph_start_at(offset);
+                s.backward_kill_range(start, offset)
             },
             window,
             cx,
@@ -3132,11 +3133,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                     return sel.start..sel.end;
                 }
                 let offset = sel.cursor_offset();
-                let mut start = self.start_of_line_at(offset, self.line_end_affinity_at(offset));
-                if start == offset {
-                    start = start.saturating_sub(1);
-                }
-                start..offset
+                let start = self.start_of_line_at(offset, self.line_end_affinity_at(offset));
+                self.backward_kill_range(start, offset)
             })
             .collect()
     }
