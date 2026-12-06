@@ -2994,9 +2994,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         // there is nothing to delete — CotEditor's `deleteToEndOfSoftWrappedLineEnd`
         // asserts the text and the carets are unchanged. Falling through to
         // `end_of_line_at` here would resolve the *next* row and eat a line.
-        if self.soft_wrap
-            && self.is_code_editor()
-            && self.line_end_at(offset, affinity, true) == offset
+        if self.soft_wrap && self.is_code_editor() && self.line_end_at(offset, true, true) == offset
         {
             return offset..offset;
         }
