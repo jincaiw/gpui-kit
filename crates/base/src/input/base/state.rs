@@ -2977,12 +2977,13 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// user expects from a "delete to end of *line*" command.
     fn visual_line_tail_for_deletion(&self, offset: usize) -> Range<usize> {
         let affinity = self.line_end_affinity_at(offset);
-        let visual_end = self.end_of_line_at(offset, affinity);
+        let mut visual_end = self.end_of_line_at(offset, affinity);
         let contents_end = self.paragraph_end_at(offset);
-        let mut after_contents = self.text.chars_at(contents_end);
-        let is_crlf = after_contents.next() == Some('\r') && after_contents.next() == Some('\n');
-        if offset < contents_end && visual_end > contents_end && is_crlf {
-            return offset..contents_end;
+        if visual_end > contents_end {
+            let mut after_contents = self.text.chars_at(contents_end);
+            if after_contents.next() == Some('\r') && after_contents.next() == Some('\n') {
+                visual_end = contents_end;
+            }
         }
         if visual_end > offset {
             offset..visual_end
