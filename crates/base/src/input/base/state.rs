@@ -2170,9 +2170,13 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
         // FIXME: Avoid to_string
-        let left_part = self.text.slice(0..offset).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
+        // Segment the *whole* text and keep the boundaries before `offset`.
+        // Slicing first would change them: in "abc.def ghi:jkl" the run
+        // "ghi:jkl" is one word, but "ghi:" alone splits into "ghi" and ":",
+        // which left the caret stuck one character after the colon.
+        let whole = self.text.to_string();
+        let target = UnicodeSegmentation::split_word_bound_indices(whole.as_str())
+            .filter(|(i, _)| *i < offset)
             .rfind(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, _)| i)
             .unwrap_or(0);
