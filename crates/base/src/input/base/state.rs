@@ -2345,6 +2345,28 @@ impl<M: InputModeKind> InputBaseState<M> {
         end
     }
 
+    /// The end of the line ending that starts at `offset`, or `offset` itself
+    /// when no line ending starts there.
+    ///
+    /// A CRLF pair is two characters; deleting "one character" past a paragraph
+    /// end would leave half of it behind. CotEditor routes that case through a
+    /// different AppKit call for the same reason (macOS 27, FB25382354).
+    fn line_ending_end_at(&self, offset: usize) -> usize {
+        let mut chars = self.text.chars_at(offset);
+        match chars.next() {
+            Some('\r') => {
+                if chars.next() == Some('\n') {
+                    offset + 2
+                } else {
+                    offset + 1
+                }
+            }
+            Some('\n') | Some('\u{0085}') => offset + 1,
+            Some('\u{2028}') | Some('\u{2029}') => offset + '\u{2028}'.len_utf8(),
+            _ => offset,
+        }
+    }
+
     /// Start of the paragraph *before* the one holding `offset`; the current
     /// paragraph's start when the caret is not already on it.
     pub(super) fn previous_paragraph_start_at(&self, offset: usize) -> usize {
@@ -3004,7 +3026,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                 let offset = sel.cursor_offset();
                 let mut end = self.paragraph_end_at(offset);
                 if end == offset {
-                    end = (end + 1).min(self.text.len());
+                    end = self
+                        .line_ending_end_at(end)
+                        .max((end + 1).min(self.text.len()));
                 }
                 offset..end
             })
@@ -3027,7 +3051,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             |s, offset| {
                 let mut end = s.paragraph_end_at(offset);
                 if end == offset {
-                    end = (end + 1).min(s.text.len());
+                    end = s.line_ending_end_at(end).max((end + 1).min(s.text.len()));
                 }
                 offset..end
             },
