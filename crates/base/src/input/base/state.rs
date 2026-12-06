@@ -2894,7 +2894,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             false,
             EditIntent::Backspace,
-            |s, offset| s.previous_boundary(offset)..offset,
+            |s, offset| s.soft_tab_deletion(offset).unwrap_or_else(|| s.previous_boundary(offset)..offset),
             window,
             cx,
         );
@@ -4996,6 +4996,31 @@ impl<M: InputModeKind> InputBaseState<M> {
         } else {
             offset
         }
+    }
+
+    /// The range a backspace should remove when the caret sits in soft-tab
+    /// indentation, or `None` to remove one character as usual.
+    ///
+    /// CotEditor's `String.rangeForSoftTabDeletion(in:tabWidth:)`: when
+    /// everything between the line start and the caret is spaces (at least two
+    /// of them), a backspace removes a whole soft tab — `tab_size` spaces on a
+    /// tab stop, or the remainder back to the previous stop.
+    fn soft_tab_deletion(&self, offset: usize) -> Option<std::ops::Range<usize>> {
+        if !self.indent_with_tab {
+            return None;
+        }
+        let tab_width = self.mode.tab_size().tab_size;
+        if tab_width == 0 || offset > self.text.len() {
+            return None;
+        }
+        let line_start = self.text.slice(..offset).to_string().rfind('\n').map_or(0, |i| i + 1);
+        let before = self.text.slice(line_start..offset).to_string();
+        if before.len() < 2 || !before.bytes().all(|b| b == b' ') {
+            return None;
+        }
+        let column = before.len();
+        let target = if column % tab_width == 0 { tab_width } else { column % tab_width };
+        Some(offset - target..offset)
     }
 
     pub(super) fn previous_boundary(&self, offset: usize) -> usize {
