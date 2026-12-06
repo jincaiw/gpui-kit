@@ -2053,7 +2053,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to_with_affinity(
             |s, sel| {
                 (
-                    s.end_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
+                    s.line_end_at(sel.cursor_offset(), s.line_end_affinity_for(sel), true),
                     true,
                 )
             },
@@ -2278,11 +2278,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         logical_start
     }
 
-    /// Get end of line byte offset for the given `offset`.
-    ///
-    /// When soft wrap is active, first press goes to visual line end,
-    /// second press (already at visual end) goes to logical line end.
     pub(super) fn end_of_line_at(&self, offset: usize, line_end_affinity: bool) -> usize {
+        self.line_end_at(offset, line_end_affinity, false)
+    }
+
+    /// Resolve the end of the current visual row. Movement and selection keep a
+    /// caret with trailing affinity on that row when the command is repeated.
+    pub(super) fn line_end_at(
+        &self,
+        offset: usize,
+        line_end_affinity: bool,
+        stay_at_wrap_end: bool,
+    ) -> usize {
         if self.is_single_line() {
             return self.text.len();
         }
@@ -2302,7 +2309,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 && let Some(range) = line.wrapped_lines.get(wrap_point.local_row)
             {
                 let visual_end = logical_start + range.end;
-                if offset != visual_end {
+                if stay_at_wrap_end || offset != visual_end {
                     return visual_end;
                 }
             }
