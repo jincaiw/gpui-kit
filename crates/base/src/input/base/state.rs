@@ -3004,10 +3004,17 @@ impl<M: InputModeKind> InputBaseState<M> {
         let contents_end = self.paragraph_end_at(offset);
         let mut visual_end = self.line_end_at(offset, self.cursor_line_end_affinity, true);
         // The same byte offset can be drawn at the end of one visual row or at
-        // the start of the next. Ask with trailing affinity: if that resolves to
-        // this offset, the caret is on the row end and there is nothing to take
-        // — independent of which selection happens to be active.
-        if self.soft_wrap && self.is_code_editor() && self.line_end_at(offset, true, true) == offset
+        // the start of the next. The active cursor carries the affinity from
+        // its last movement; extra carets (set by insertion locations) do not,
+        // and upstream treats them as sitting on the visual row end.
+        let affinity = if offset == self.cursor() {
+            self.cursor_line_end_affinity
+        } else {
+            true
+        };
+        if self.soft_wrap
+            && self.is_code_editor()
+            && self.line_end_at(offset, affinity, true) == offset
         {
             return offset..offset;
         }
