@@ -565,6 +565,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// text they removed and `yank:` puts it back; plain deletion does not
     /// touch it. CotEditor exposes the same pair as text-editing commands.
     pub(super) kill_buffer: Option<String>,
+    /// Whether the last edit was a kill, so the next one appends to
+    /// [`Self::kill_buffer`] instead of replacing it. Emacs and AppKit both
+    /// accumulate consecutive kills; any other edit ends the run.
+    kill_run: bool,
     pub(super) submit_on_enter: bool,
     /// Overrides for [`Self::text_input_configuration`].
     pub(super) input_action: Option<TextInputAction>,
@@ -1118,6 +1122,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             masked: false,
             clean_on_escape: false,
             kill_buffer: None,
+            kill_run: false,
             submit_on_enter: false,
             input_action: None,
             autocorrect: None,
@@ -2963,6 +2968,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             window,
             cx,
         );
+        self.kill_run = true;
     }
 
     /// Remember what a *kill* is about to remove, so [`Self::yank`] can put it
@@ -2973,8 +2979,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         for range in ranges {
             killed.push_str(&self.text.slice(range.clone()).to_string());
         }
-        if !killed.is_empty() {
-            self.kill_buffer = Some(killed);
+        if killed.is_empty() {
+            return;
+        }
+        // Consecutive kills accumulate, so ⌃Y after two ⌃K presses restores
+        // both — CotEditor's `deleteToEndOfParagraphKeepsKillBufferWithCRLF`.
+        match self.kill_buffer.as_mut() {
+            Some(buffer) if self.kill_run => buffer.push_str(&killed),
+            _ => self.kill_buffer = Some(killed),
         }
     }
 
@@ -3066,6 +3078,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             window,
             cx,
         );
+        self.kill_run = true;
     }
 
     /// The ranges `deleteToBeginningOfParagraph:` will remove.
@@ -5818,6 +5831,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if !self.is_editable() {
             return;
         }
+        // Every edit ends a kill run. The kill commands re-arm it after their
+        // own deletion, so only they can chain into the next one.
+        self.kill_run = false;
         let selection_before = *self.active_selection();
         // Committing a composition ends the transaction it opened, whether or
         // not the platform follows up with `unmark_text`.
