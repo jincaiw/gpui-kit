@@ -3070,9 +3070,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         } else {
             true
         };
+        // A caret on a soft-wrap boundary has nothing to take from its own row,
+        // but one at the *logical* line end still joins the next line: upstream's
+        // `deleteToEndOfLineMergesDeletionRanges` takes the line ending there.
         if self.soft_wrap
             && self.is_code_editor()
             && self.line_end_at(offset, affinity, true) == offset
+            && offset < contents_end
         {
             return offset..offset;
         }
@@ -12579,6 +12583,25 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "a|b|c");
+    }
+
+    #[gpui::test]
+    fn test_line_end_caret_deletes_the_ending(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("abcdef\nlast", window, cx);
+                state.set_selected_range(2..2, cx);
+                state.add_selection(6..6, cx);
+                let tails: Vec<_> = state
+                    .selections
+                    .iter()
+                    .map(|sel| state.visual_line_tail_for_deletion(sel.cursor_offset()))
+                    .collect();
+                assert_eq!(tails, vec![2..6, 6..7], "mid-line and line-end tails");
+            });
+        });
     }
 
     #[gpui::test]
