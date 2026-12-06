@@ -2990,6 +2990,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             return offset..offset;
         }
         let affinity = self.line_end_affinity_at(offset);
+        // At a wrap boundary the caret is already at the visual line end, so
+        // there is nothing to delete — CotEditor's `deleteToEndOfSoftWrappedLineEnd`
+        // asserts the text and the carets are unchanged. Falling through to
+        // `end_of_line_at` here would resolve the *next* row and eat a line.
+        if self.soft_wrap
+            && self.is_code_editor()
+            && self.line_end_at(offset, affinity, true) == offset
+        {
+            return offset..offset;
+        }
         let mut visual_end = self.end_of_line_at(offset, affinity);
         let contents_end = self.paragraph_end_at(offset);
         if visual_end > contents_end {
