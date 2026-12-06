@@ -2978,8 +2978,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn visual_line_tail_for_deletion(&self, offset: usize) -> Range<usize> {
         // A CRLF is one grapheme: a caret between \r and \n sits inside it.
         // CotEditor deletes nothing there rather than half a line ending.
-        let mut before = self.text.chars_at(offset);
-        if before.prev() == Some('\r') && self.text.chars_at(offset).next() == Some('\n') {
+        if self.text.chars_at(offset).reversed().next() == Some('\r')
+            && self.text.chars_at(offset).next() == Some('\n')
+        {
             return offset..offset;
         }
         let affinity = self.line_end_affinity_at(offset);
