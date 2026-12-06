@@ -2976,6 +2976,12 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// AppKit also takes the CRLF. Keeping the terminator is the behaviour a
     /// user expects from a "delete to end of *line*" command.
     fn visual_line_tail_for_deletion(&self, offset: usize) -> Range<usize> {
+        // A CRLF is one grapheme: a caret between \r and \n sits inside it.
+        // CotEditor deletes nothing there rather than half a line ending.
+        let mut before = self.text.chars_at(offset);
+        if before.prev() == Some('\r') && self.text.chars_at(offset).next() == Some('\n') {
+            return offset..offset;
+        }
         let affinity = self.line_end_affinity_at(offset);
         let mut visual_end = self.end_of_line_at(offset, affinity);
         let contents_end = self.paragraph_end_at(offset);
