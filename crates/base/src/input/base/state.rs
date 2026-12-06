@@ -2950,13 +2950,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.delete_selections(
             true,
             EditIntent::Atomic,
-            |s, offset| {
-                let mut end = s.end_of_line_at(offset, s.line_end_affinity_at(offset));
-                if end == offset {
-                    end = (end + 1).clamp(0, s.text.len());
-                }
-                offset..end
-            },
+            |s, offset| s.visual_line_tail_for_deletion(offset),
             window,
             cx,
         );
@@ -2975,6 +2969,28 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
+    /// The range `deleteToEndOfLine:` removes, shared with the kill buffer.
+    ///
+    /// Upstream routes a CRLF visual line through `deleteToEndOfParagraph`
+    /// (macOS 27, 2026-11): when the visual line ends at the line's contents,
+    /// AppKit also takes the CRLF. Keeping the terminator is the behaviour a
+    /// user expects from a "delete to end of *line*" command.
+    fn visual_line_tail_for_deletion(&self, offset: usize) -> Range<usize> {
+        let affinity = self.line_end_affinity_at(offset);
+        let visual_end = self.end_of_line_at(offset, affinity);
+        let contents_end = self.paragraph_end_at(offset);
+        let mut after_contents = self.text.chars_at(contents_end);
+        let is_crlf = after_contents.next() == Some('\r') && after_contents.next() == Some('\n');
+        if offset < contents_end && visual_end > contents_end && is_crlf {
+            return offset..contents_end;
+        }
+        if visual_end > offset {
+            offset..visual_end
+        } else {
+            offset..next_grapheme_boundary(&self.text, offset)
+        }
+    }
+
     /// The ranges `deleteToEndOfLine:` will remove, for [`Self::remember_kill`].
     fn kill_ranges_to_end_of_line(&self) -> Vec<Range<usize>> {
         self.selections
@@ -2983,12 +2999,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 if !sel.is_empty() {
                     return sel.start..sel.end;
                 }
-                let offset = sel.cursor_offset();
-                let mut end = self.end_of_line_at(offset, self.line_end_affinity_at(offset));
-                if end == offset {
-                    end = (end + 1).clamp(0, self.text.len());
-                }
-                offset..end
+                self.visual_line_tail_for_deletion(sel.cursor_offset())
             })
             .collect()
     }
