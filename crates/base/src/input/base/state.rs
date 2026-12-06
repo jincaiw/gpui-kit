@@ -2174,12 +2174,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Slicing first would change them: in "abc.def ghi:jkl" the run
         // "ghi:jkl" is one word, but "ghi:" alone splits into "ghi" and ":",
         // which left the caret stuck one character after the colon.
+        // Segment the whole text for the word start, and the truncated text for
+        // the separator boundary, then take the nearer of the two.
+        //
+        // The whole text is what makes "ghi:jkl" one word (so ⌥← from 12 reaches
+        // 8, not the ":" at 11); the truncated text is what keeps "foo.bar" a
+        // dotted name (so ⌥← from 7 reaches 4, not 0). Slicing first alone left
+        // the caret stuck one character after a colon; segmenting whole alone
+        // stepped over the dot.
         let whole = self.text.to_string();
-        let target = UnicodeSegmentation::split_word_bound_indices(whole.as_str())
+        let from_whole = UnicodeSegmentation::split_word_bound_indices(whole.as_str())
             .filter(|(i, _)| *i < offset)
             .rfind(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, _)| i)
             .unwrap_or(0);
+        let left_part = self.text.slice(0..offset).to_string();
+        let from_left = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
+            .rfind(|(_, s)| !s.trim_start().is_empty())
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let target = from_whole.max(from_left);
         let target = self.trim_word_delimiter(offset, target, false);
         self.token_boundary(target, Bias::Left)
     }
