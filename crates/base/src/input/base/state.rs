@@ -4645,6 +4645,43 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Add a selection and make it the active one, keeping the existing ones.
+    ///
+    /// The active selection is the first entry in the collection, so an added
+    /// range is inserted there rather than appended. CotEditor's `selectWord`
+    /// uses this shape: it appends the next occurrence to `selectedRanges` and
+    /// scrolls to it, leaving the earlier occurrences highlighted.
+    pub fn add_selection_and_activate(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if !self.is_multi_line() {
+            self.set_selected_range(range, cx);
+            return;
+        }
+        let range = self.normalize_token_range(range);
+        let end_bias = if range.start == range.end {
+            Bias::Left
+        } else {
+            Bias::Right
+        };
+        let start = self.cursor_boundary(range.start, Bias::Left);
+        let end = self.cursor_boundary(self.text.clip_offset(range.end, end_bias), Bias::Left);
+        for sel in self.selections.iter() {
+            if sel.start <= start && end <= sel.end {
+                return;
+            }
+        }
+        self.undo_manager.break_transaction_coalescing();
+        self.selected_word_range = None;
+        self.pause_blink_cursor(cx);
+        M::hide_context_menu(self, cx);
+        M::clear_inline_completion(self, cx);
+        let id = self.selections.generate_id();
+        let mut selection = CursorSelection::new(id, start, end);
+        selection.column_anchor = self.preferred_column_for(end);
+        self.selections.insert_active(selection);
+        self.scroll_to(end, None, cx);
+        cx.notify();
+    }
+
     /// Toggle an insertion point at `range`'s start, matching CotEditor's
     /// Command-click multi-cursor behavior. If the point touches an existing
     /// selection, that selection is removed; otherwise a collapsed selection

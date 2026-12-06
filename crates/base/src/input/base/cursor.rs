@@ -184,6 +184,11 @@ impl Selections {
         self.selections.push(selection);
     }
 
+    /// Adds a selection at the front so it becomes the active one.
+    pub(super) fn insert_active(&mut self, selection: CursorSelection) {
+        self.selections.insert(0, selection);
+    }
+
     /// Replaces all selections. Ignores an empty vec to keep the
     /// "always at least one selection" invariant.
     pub(super) fn replace_all(&mut self, selections: Vec<CursorSelection>) {
