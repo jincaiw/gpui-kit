@@ -2213,6 +2213,16 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Return the next end offset of the word after `offset`.
     pub(super) fn next_end_of_word_at(&self, offset: usize) -> usize {
+        self.word_end_at(offset, false)
+    }
+
+    /// Like [`Self::next_end_of_word_at`], but skips the extra separators inside
+    /// right-to-left runs when `skip_rtl_separators` is set.
+    ///
+    /// CotEditor's `deleteWordForward` is `moveWordForwardAndModifySelection` then
+    /// `deleteForward`, so it inherits that guard: deleting a word in
+    /// "abc שלום.עולם def" takes the whole run, while plain ⌥→ stops at the dot.
+    pub(super) fn word_end_at(&self, offset: usize, skip_rtl_separators: bool) -> usize {
         if self.masked {
             // See `previous_start_of_word_at`.
             return self.text.len();
@@ -2225,7 +2235,11 @@ impl<M: InputModeKind> InputBaseState<M> {
             .find(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, s)| offset + i + s.len())
             .unwrap_or(self.text.len());
-        let target = self.trim_word_delimiter(offset, target, true);
+        let target = if skip_rtl_separators && has_rtl(&right_part) {
+            target
+        } else {
+            self.trim_word_delimiter(offset, target, true)
+        };
         self.token_boundary(target, Bias::Right)
     }
 
@@ -3317,7 +3331,10 @@ impl<M: InputModeKind> InputBaseState<M> {
                 _ => {}
             }
         }
-        self.next_end_of_word_at(offset)
+        // A word delete inherits the selection rule: CotEditor's
+        // `deleteWordForward` extends the selection first, so the separators
+        // inside a right-to-left run do not end the word.
+        self.word_end_at(offset, true)
     }
 
     pub(super) fn enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -12634,6 +12651,25 @@ mod tests {
                 state.set_value("foo.bar baz", window, cx);
                 assert_eq!(state.previous_start_of_word_at(7), 4, "ltr plain");
                 assert_eq!(state.word_start_at(7, true), 4, "ltr selection");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_word_delete_crosses_rtl_separators(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("abc שלום.עולם def", window, cx);
+                // Bytes: "abc " 0..4, שלום 4..12, "." 12, עולם 13..21, " " 21.
+                // CotEditor's deleteWordForward takes the whole run.
+                assert_eq!(state.next_word_delete_end_at(4, false), 21, "delete end");
+                // Plain ⌥→ still stops at the dot.
+                assert_eq!(state.next_end_of_word_at(4), 12, "plain move");
+                // Left-to-right text is unaffected.
+                state.set_value("foo.bar baz", window, cx);
+                assert_eq!(state.next_word_delete_end_at(0, false), 3, "ltr delete");
             });
         });
     }
