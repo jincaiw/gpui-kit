@@ -2236,7 +2236,17 @@ impl<M: InputModeKind> InputBaseState<M> {
             .map(|(i, s)| offset + i + s.len())
             .unwrap_or(self.text.len());
         let target = if skip_rtl_separators && has_rtl(&right_part) {
-            target
+            // The run ends at a separator, but the delete must also take the
+            // blank after it: CotEditor's deleteWordForward reaches the start of
+            // the next word, leaving "abc def" from "abc שלום.עולם def".
+            let mut end = target;
+            while let Some(c) = self.text.char_at(end) {
+                if c != ' ' && c != '\t' {
+                    break;
+                }
+                end += c.len_utf8();
+            }
+            end
         } else {
             self.trim_word_delimiter(offset, target, true)
         };
@@ -12664,7 +12674,11 @@ mod tests {
                 state.set_value("abc שלום.עולם def", window, cx);
                 // Bytes: "abc " 0..4, שלום 4..12, "." 12, עולם 13..21, " " 21.
                 // CotEditor's deleteWordForward takes the whole run.
-                assert_eq!(state.next_word_delete_end_at(4, false), 21, "delete end");
+                assert_eq!(
+                    state.next_word_delete_end_at(4, false),
+                    22,
+                    "delete end, blank included"
+                );
                 // Plain ⌥→ still stops at the dot.
                 assert_eq!(state.next_end_of_word_at(4), 12, "plain move");
                 // Left-to-right text is unaffected.
