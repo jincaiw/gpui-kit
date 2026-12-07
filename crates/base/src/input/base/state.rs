@@ -2143,7 +2143,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 if mirrored {
                     s.next_end_of_word_at(sel.cursor_offset())
                 } else {
-                    s.previous_start_of_word_at(sel.cursor_offset())
+                    s.word_start_at(sel.cursor_offset(), true)
                 }
             },
             cx,
@@ -2161,7 +2161,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to(
             move |s, sel| {
                 if mirrored {
-                    s.previous_start_of_word_at(sel.cursor_offset())
+                    s.word_start_at(sel.cursor_offset(), true)
                 } else {
                     s.next_end_of_word_at(sel.cursor_offset())
                 }
@@ -2173,6 +2173,16 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Return the start offset of the previous word.
     /// Return the previous start offset of the word before `offset`.
     pub(super) fn previous_start_of_word_at(&self, offset: usize) -> usize {
+        self.word_start_at(offset, false)
+    }
+
+    /// Like [`Self::previous_start_of_word_at`], but skips the extra separators
+    /// inside right-to-left runs when `skip_rtl_separators` is set.
+    ///
+    /// CotEditor's `moveWordAndModifySelection` guards its separator trimming with
+    /// `canModifySelectionCharacterwise` → `isLeftToRight(in:)`, so ⌥← extending a
+    /// selection crosses the "." in "שלום.עולם" while plain ⌥← stops there.
+    pub(super) fn word_start_at(&self, offset: usize, skip_rtl_separators: bool) -> usize {
         if self.masked {
             // The mask replaces every character, so the displayed text has no
             // word boundaries to move or delete by. Collapse the word to the
@@ -2193,7 +2203,11 @@ impl<M: InputModeKind> InputBaseState<M> {
             .rfind(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, _)| i)
             .unwrap_or(0);
-        let target = self.trim_word_delimiter(offset, target, false);
+        let target = if skip_rtl_separators && has_rtl(&whole[..offset.min(whole.len())]) {
+            target
+        } else {
+            self.trim_word_delimiter(offset, target, false)
+        };
         self.token_boundary(target, Bias::Left)
     }
 
@@ -12605,6 +12619,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_rtl_separators_apply_to_selection_only(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_value("abc שלום.עולם def", window, cx);
+                // Bytes: "abc " 0..4, שלום 4..12, "." 12, עולם 13..21, " " 21.
+                // Plain movement keeps the separator rule.
+                assert_eq!(state.previous_start_of_word_at(21), 13, "plain move");
+                // Extending a selection crosses the whole run.
+                assert_eq!(state.word_start_at(21, true), 4, "selection move");
+                // Left-to-right text is unaffected either way.
+                state.set_value("foo.bar baz", window, cx);
+                assert_eq!(state.previous_start_of_word_at(7), 4, "ltr plain");
+                assert_eq!(state.word_start_at(7, true), 4, "ltr selection");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn test_start_of_line_reaches_the_indent(cx: &mut TestAppContext) {
         let view = InputView::<EditorMode>::new(cx);
         let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
@@ -15464,4 +15498,18 @@ impl InputBaseState<crate::input::EditorMode> {
         self.mode.set_smart_indent(smart_indent);
         cx.notify();
     }
+}
+
+/// Whether `text` contains a right-to-left character.
+///
+/// CotEditor asks `NSLayoutManager.isLeftToRight(in:)`; this answers the same
+/// question from the bidi class, which `unicode-bidi` already provides.
+fn has_rtl(text: &str) -> bool {
+    use unicode_bidi::{BidiClass, bidi_class};
+    text.chars().any(|c| {
+        matches!(
+            bidi_class(c),
+            BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::RLE | BidiClass::RLO
+        )
+    })
 }
